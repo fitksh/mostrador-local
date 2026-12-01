@@ -87,6 +87,45 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(Catalog(backup).search("42")[0]["price_ars"], 1250)
         self.assertEqual(self.db.search("42")[0]["price_ars"], 1400)
 
+    def test_label_queue_compares_catalog_and_keeps_quantities(self):
+        self.write([product(42), product(43), product(44, active=False)])
+        self.db.import_file(self.file)
+        self.assertFalse(self.db.labels())
+
+        updated = [product(42, price_ars=1600), product(43, barcode="000555"), product(44), product(45)]
+        self.write(updated, when="2026-11-30T21:00:00-03:00")
+        self.db.import_file(self.file)
+        labels = {row["id"]: row for row in self.db.labels()}
+        self.assertEqual(labels.keys(), {42, 44, 45})
+        self.assertEqual(labels[42]["previous_price_ars"], 1250)
+        self.assertEqual(labels[42]["price_ars"], 1600)
+        self.db.set_label_copies(42, 3)
+        self.assertFalse(self.db.import_file(self.file))
+
+        self.write([product(42, price_ars=1700), product(43, barcode="000555"), product(44, category_active=False)],
+                   when="2026-11-30T22:00:00-03:00")
+        self.db.import_file(self.file)
+        reopened = Catalog(self.db.path)
+        self.assertEqual([(r["id"], r["copies"], r["previous_price_ars"], r["price_ars"]) for r in reopened.labels()],
+                         [(42, 3, 1250, 1700)])
+        reopened.add_label(43)
+        reopened.add_label(43)
+        reopened.add_label(44)
+        self.assertEqual({r["id"]: r["reason"] for r in reopened.labels()}, {42: "Cambio", 43: "Manual"})
+
+    def test_v1_catalog_is_backed_up_and_migrated(self):
+        self.write([product(42)])
+        self.db.import_file(self.file)
+        previous = self.db.revision()
+        with closing(self.db.connect()) as conn, conn:
+            conn.executescript("DROP TABLE label_queue; PRAGMA user_version = 1;")
+        restored = Catalog(self.db.path)
+        self.assertEqual(restored.revision(), previous)
+        self.assertFalse(restored.labels())
+        with closing(sqlite3.connect(self.root / "catalogo-antes-etiquetas.sqlite3")) as backup:
+            self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(backup.execute("SELECT revision FROM revision").fetchone()[0], previous.revision)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from mostrador.catalog import SALE_UNITS, Catalog, CatalogError
+from mostrador.catalog import SALE_UNITS, Catalog, CatalogError, format_price
+from mostrador.labels import LabelWindow
 
 
 class CounterWindow:
@@ -16,6 +17,7 @@ class CounterWindow:
         self.catalog = catalog
         self.results = {}
         self.photo = None
+        self.labels = None
         root.title("Mostrador Local")
         root.minsize(680, 410)
         width = min(1000, root.winfo_screenwidth() - 40)
@@ -38,7 +40,8 @@ class CounterWindow:
         actions = ttk.Frame(frame)
         actions.grid(row=0, sticky="e")
         ttk.Button(actions, text="Importar catálogo…", command=self.import_catalog).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left")
+        ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left")
 
         searchbar = ttk.Frame(frame)
         searchbar.grid(row=1, sticky="ew", pady=(14, 3))
@@ -85,6 +88,8 @@ class CounterWindow:
         self.identifiers_label.grid(row=2, column=1, sticky="w")
         self.price_label = ttk.Label(detail, style="Price.TLabel")
         self.price_label.grid(row=0, column=2, padx=(8, 0), sticky="e")
+        self.label_button = ttk.Button(detail, text="Agregar a etiquetas…", command=self.add_label)
+        self.label_button.grid(row=2, column=2, padx=(8, 0), sticky="e")
 
         ttk.Separator(frame).grid(row=5, sticky="ew")
         self.status = ttk.Label(frame, padding=(0, 6, 0, 0))
@@ -125,6 +130,7 @@ class CounterWindow:
         selection = self.tree.selection()
         row = self.results.get(selection[0]) if selection else None
         self.photo = None
+        self.label_button.configure(state="normal" if row and row["active"] else "disabled")
         if row is None:
             self.photo_label.configure(image="", padding=0)
             self.product_label.configure(text="Sin resultados" if self.query.get().strip() else "")
@@ -154,6 +160,24 @@ class CounterWindow:
                 pass
         self.photo_label.configure(image=self.photo or "", padding=(0, 0, 10, 0) if self.photo else 0)
 
+    def open_labels(self, preferred=None):
+        if self.labels is None or not self.labels.winfo_exists():
+            self.labels = LabelWindow(self.root, self.catalog)
+        if preferred is not None:
+            self.labels.refresh(preferred)
+        self.labels.lift()
+
+    def add_label(self):
+        selected = self.tree.selection()
+        if selected:
+            product_id = int(selected[0])
+            try:
+                self.catalog.add_label(product_id)
+            except sqlite3.Error as exc:
+                messagebox.showerror("Agregar a etiquetas", str(exc), parent=self.root)
+            else:
+                self.open_labels(product_id)
+
     def import_catalog(self):
         selected = filedialog.askopenfilename(
             parent=self.root, title="Elegir catálogo de Mostrador Local",
@@ -168,6 +192,8 @@ class CounterWindow:
         else:
             self.revision = self.catalog.revision()
             self.refresh()
+            if self.labels is not None and self.labels.winfo_exists():
+                self.labels.refresh()
             text = "Se guardó el catálogo en esta computadora." if applied else "El catálogo ya está actualizado."
             messagebox.showinfo("Importar catálogo", text, parent=self.root)
         self.search.focus_set()
@@ -203,7 +229,3 @@ class CounterWindow:
         if self.tree.selection():
             self.tree.focus_set()
         return "break"
-
-
-def format_price(price: int | None) -> str:
-    return "Precio pendiente" if price is None else f"${price:,}".replace(",", ".")

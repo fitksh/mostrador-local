@@ -15,8 +15,10 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = 1
+DATABASE_VERSION = 2
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_THUMBNAIL_BYTES = 96 * 1024
+LABEL_FIELDS = ("name", "presentation", "sale_unit", "price_ars", "plu")
 SALE_UNITS = {
     "100 gr": "100 g", "kg": "kg", "caja": "caja", "pack": "pack",
     "paquete": "paquete", "bolsa": "bolsa", "unidad": "unidad", "metro": "metro",
@@ -41,6 +43,7 @@ class Catalog:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
+            existing = version != 0
             if version == 0:
                 db.executescript("""
                     BEGIN;
@@ -66,7 +69,27 @@ class Catalog:
                     PRAGMA user_version = 1;
                     COMMIT;
                 """)
-            elif version != SCHEMA_VERSION:
+                version = 1
+            if version == 1:
+                if existing:
+                    previous = path.with_name(f"{path.stem}-antes-etiquetas{path.suffix}")
+                    if not previous.exists():
+                        try:
+                            self.backup(previous)
+                        except FileExistsError:
+                            pass
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS label_queue (
+                        product_id INTEGER PRIMARY KEY,
+                        reason TEXT NOT NULL,
+                        previous_price_ars INTEGER,
+                        copies INTEGER NOT NULL DEFAULT 1 CHECK (copies BETWEEN 0 AND 999)
+                    );
+                    PRAGMA user_version = 2;
+                    COMMIT;
+                """)
+            elif version != DATABASE_VERSION:
                 raise CatalogError("La base se abrió con una versión más nueva de Mostrador Local.")
 
     def connect(self):
@@ -94,10 +117,13 @@ class Catalog:
                     return False
                 if not is_newer:
                     raise CatalogError("El archivo es anterior o tiene la misma fecha que el catálogo vigente.")
+            previous = self._label_products(db) if current else {}
             db.execute("DELETE FROM product")
             db.executemany(
                 "INSERT INTO product VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows,
             )
+            if current:
+                self._queue_label_changes(db, previous)
             db.execute("""
                 INSERT INTO revision VALUES (1, ?, ?, ?, ?)
                 ON CONFLICT(slot) DO UPDATE SET profile = excluded.profile,
@@ -105,6 +131,53 @@ class Catalog:
                     count = excluded.count
             """, (revision.profile, revision.revision, revision.generated_at, revision.count))
         return True
+
+    @staticmethod
+    def _label_products(db):
+        return {row["id"]: row for row in db.execute("""
+            SELECT id, name, presentation, sale_unit, price_ars, plu FROM product WHERE active = 1
+        """)}
+
+    def _queue_label_changes(self, db, previous):
+        current = self._label_products(db)
+        db.executemany("DELETE FROM label_queue WHERE product_id = ?", ((key,) for key in previous.keys() - current.keys()))
+        for key, row in current.items():
+            old = previous.get(key)
+            if old is None:
+                reason = "Alta o reactivación"
+            elif any(old[field] != row[field] for field in LABEL_FIELDS):
+                reason = "Cambio"
+            else:
+                continue
+            db.execute("""
+                INSERT INTO label_queue (product_id, reason, previous_price_ars) VALUES (?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET reason =
+                    CASE WHEN label_queue.reason = 'Manual' THEN excluded.reason ELSE label_queue.reason END,
+                    previous_price_ars = CASE WHEN label_queue.reason = 'Manual'
+                        THEN excluded.previous_price_ars ELSE label_queue.previous_price_ars END
+            """, (key, reason, old["price_ars"] if old else None))
+
+    def add_label(self, product_id: int) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute("""
+                INSERT OR IGNORE INTO label_queue (product_id, reason)
+                SELECT id, 'Manual' FROM product WHERE id = ? AND active = 1
+            """, (product_id,))
+
+    def labels(self):
+        with closing(self.connect()) as db:
+            return db.execute("""
+                SELECT p.id, p.name, p.presentation, p.sale_unit, p.price_ars, p.plu,
+                    q.reason, q.previous_price_ars, q.copies, r.revision, r.profile
+                FROM label_queue q JOIN product p ON p.id = q.product_id CROSS JOIN revision r
+                WHERE p.active = 1 ORDER BY p.search_text, p.id
+            """).fetchall()
+
+    def set_label_copies(self, product_id: int, copies: int) -> None:
+        if type(copies) is not int or not 0 <= copies <= 999:
+            raise CatalogError("Ingresá una cantidad entre 0 y 999.")
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE label_queue SET copies = ? WHERE product_id = ?", (copies, product_id))
 
     def search(self, query: str):
         words = normalize(query).split()
@@ -145,6 +218,10 @@ class Catalog:
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFD", text.casefold())
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def format_price(price: int | None) -> str:
+    return "Precio pendiente" if price is None else f"${price:,}".replace(",", ".")
 
 
 def make_snapshot(profile: str, generated_at: str, products: list[dict]) -> dict:
