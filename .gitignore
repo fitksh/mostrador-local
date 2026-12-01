@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+.local/
+build/
+dist/
+/*balanza*.zip
+/kit-lectura-kretz*.zip

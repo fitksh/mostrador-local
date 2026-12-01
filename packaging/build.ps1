@@ -1,0 +1,27 @@
+param(
+    [Parameter(Mandatory)] [string]$MakeNsis,
+    [string]$Python = 'python',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version = '0.1.0'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+Push-Location -LiteralPath $root
+try {
+    & $Python -c "import struct, sys; assert sys.platform == 'win32' and struct.calcsize('P') == 8, 'Se requiere Python Windows x64'"
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo validar Python.' }
+    & $Python -m PyInstaller --noconfirm --onedir --windowed --name MostradorLocal `
+        --paths $root --distpath (Join-Path $root 'dist') `
+        --workpath (Join-Path $root 'build') --specpath (Join-Path $root 'build') `
+        (Join-Path $root 'mostrador/__main__.py')
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo empaquetar Mostrador Local.' }
+
+    $app = Join-Path $root 'dist/MostradorLocal'
+    $out = Join-Path $root "dist/MostradorLocal-$Version-windows-x64.exe"
+    & $MakeNsis "/DAPP_VERSION=$Version" "/DAPP_DIR=$app" "/DOUTPUT_EXE=$out" `
+        (Join-Path $PSScriptRoot 'mostrador.nsi')
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo generar el instalador.' }
+    Get-FileHash -LiteralPath $out -Algorithm SHA256
+} finally {
+    Pop-Location
+}
