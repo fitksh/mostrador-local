@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)] [string]$MakeNsis,
     [string]$Python = 'python',
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version = '0.1.0'
+    [ValidatePattern('^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$')] [string]$Version = '0.1.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,11 @@ Push-Location -LiteralPath $root
 try {
     & $Python -c "import struct, sys; assert sys.platform == 'win32' and struct.calcsize('P') == 8, 'Se requiere Python Windows x64'"
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo validar Python.' }
+    $versionDir = New-Item -Path (Join-Path $root 'build/version') -ItemType Directory -Force
+    $versionFile = Join-Path $versionDir.FullName 'app-version.txt'
+    Set-Content -LiteralPath $versionFile -Value $Version -Encoding Ascii
     & $Python -m PyInstaller --noconfirm --onedir --windowed --name MostradorLocal `
+        --add-data "${versionFile}:mostrador" `
         --paths $root --distpath (Join-Path $root 'dist') `
         --workpath (Join-Path $root 'build') --specpath (Join-Path $root 'build') `
         (Join-Path $root 'mostrador/__main__.py')

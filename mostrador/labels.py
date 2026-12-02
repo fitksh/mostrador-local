@@ -13,7 +13,7 @@ from mostrador.label_art import DEFAULT_HEIGHT_MM, DEFAULT_WIDTH_MM, export_labe
 
 
 class LabelWindow(tk.Toplevel):
-    def __init__(self, parent, catalog):
+    def __init__(self, parent, catalog, *, on_queue_changed=None):
         super().__init__(parent)
         self.title("Etiquetas de góndola")
         self.transient(parent)
@@ -22,12 +22,12 @@ class LabelWindow(tk.Toplevel):
         height = min(500, self.winfo_screenheight() - 90)
         self.geometry(f"{width}x{height}")
         self.catalog = catalog
+        self.on_queue_changed = on_queue_changed
         self.rows = {}
         self.image = None
         self.copies = tk.StringVar(self, "1")
         self.width_mm = tk.StringVar(self, str(DEFAULT_WIDTH_MM))
         self.height_mm = tk.StringVar(self, str(DEFAULT_HEIGHT_MM))
-        self.include_presentation = tk.BooleanVar(self, True)
 
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill="both", expand=True)
@@ -75,36 +75,48 @@ class LabelWindow(tk.Toplevel):
         self.canvas = tk.Canvas(pane, width=250, height=170, background="#e7ebe8", highlightthickness=0)
         self.canvas.grid(row=2, sticky="nsew")
         self.canvas.bind("<Configure>", self.preview)
-        ttk.Checkbutton(pane, text="Mostrar presentación", variable=self.include_presentation, command=self.preview).grid(row=3, sticky="w", pady=(6, 3))
         self.warning = ttk.Label(pane, wraplength=270)
-        self.warning.grid(row=4, sticky="w")
+        self.warning.grid(row=3, sticky="w", pady=(6, 0))
         for value in (self.width_mm, self.height_mm):
             value.trace_add("write", self.preview)
 
         self.summary = ttk.Label(frame, padding=(0, 10, 0, 0))
         self.summary.grid(row=2, column=0, sticky="w")
-        self.export_button = ttk.Button(frame, text="Generar archivos de prueba…", command=self.export_bundle)
+        self.export_button = ttk.Button(frame, text="Generar etiquetas…", command=self.export_bundle)
         self.export_button.grid(row=2, column=1, sticky="e", pady=(10, 0))
         self.refresh()
 
-    def refresh(self, preferred=None):
+    def refresh(self, preferred=None, *, keep_quantity=False):
         selected = self.table.selection()
         selected_id = str(preferred) if preferred is not None else (selected[0] if selected else None)
+        old_row = self.rows.get(selected_id)
+        editing = keep_quantity and old_row is not None and self.copies.get() != str(old_row["copies"])
         self.rows = {str(row["id"]): row for row in self.catalog.labels()}
-        self.table.delete(*self.table.get_children())
-        for key, row in self.rows.items():
+        obsolete = set(self.table.get_children()) - self.rows.keys()
+        if obsolete:
+            self.table.delete(*obsolete)
+        for index, (key, row) in enumerate(self.rows.items()):
             before = format_price(row["previous_price_ars"]) if row["reason"] == "Cambio" else "—"
-            self.table.insert("", "end", iid=key, values=(row["name"], row["reason"], before, format_price(row["price_ars"]), row["copies"]))
+            values = (row["name"], row["reason"], before, format_price(row["price_ars"]), row["copies"])
+            if self.table.exists(key):
+                self.table.item(key, values=values)
+                self.table.move(key, "", index)
+            else:
+                self.table.insert("", index, iid=key, values=values)
         selected_id = selected_id if selected_id in self.rows else next(iter(self.rows), None)
         if selected_id:
-            self.table.selection_set(selected_id)
+            if self.table.selection() != (selected_id,):
+                self.table.selection_set(selected_id)
             self.table.focus(selected_id)
             self.table.see(selected_id)
         count = sum(row["copies"] for row in self.rows.values())
         summary = f"{len(self.rows)} productos en cola · {count} copias en el lote"
         self.summary.configure(text=summary if self.rows else "Agregá un producto desde el buscador para comenzar.")
         self.export_button.configure(state="normal" if count else "disabled")
-        self.select_item()
+        if editing and selected == (selected_id,) and self.rows[selected_id]["copies"] == old_row["copies"]:
+            self.preview()
+        else:
+            self.select_item()
 
     def select_item(self, _event=None):
         selected = self.table.selection()
@@ -125,7 +137,7 @@ class LabelWindow(tk.Toplevel):
             return
         row = self.rows[selected[0]]
         try:
-            image, overflow = render_label(row, *self.dimensions(), self.include_presentation.get())
+            image, overflow = render_label(row, *self.dimensions())
         except CatalogError as exc:
             self.warning.configure(text=str(exc))
             return
@@ -137,7 +149,7 @@ class LabelWindow(tk.Toplevel):
         if row["price_ars"] is None:
             status = "Precio pendiente. Para excluirlo, guardá 0 copias."
         elif overflow:
-            status = "El texto excede la etiqueta. Revisá el tamaño o la presentación."
+            status = "El texto excede la etiqueta. Revisá el ancho y el alto."
         elif row["plu"] is None:
             status = "Ficha sin PLU. La etiqueta incluirá precio y unidad."
         else:
@@ -156,15 +168,17 @@ class LabelWindow(tk.Toplevel):
             messagebox.showerror("Cantidad de etiquetas", message, parent=self)
         else:
             self.refresh()
+            if self.on_queue_changed is not None:
+                self.on_queue_changed()
 
     def export_bundle(self):
-        selected = filedialog.asksaveasfilename(parent=self, title="Guardar lote de prueba", defaultextension=".zip",
+        selected = filedialog.asksaveasfilename(parent=self, title="Guardar lote de etiquetas", defaultextension=".zip",
             initialfile=f"etiquetas-{datetime.now():%Y%m%d-%H%M%S}.zip", filetypes=[("Lote ZIP", "*.zip")])
         if not selected:
             return
         try:
-            export_label_bundle(Path(selected), self.catalog.labels(), *self.dimensions(), self.include_presentation.get())
+            export_label_bundle(Path(selected), self.catalog.labels(), *self.dimensions())
         except (OSError, CatalogError, sqlite3.Error) as exc:
             messagebox.showerror("Generar etiquetas", str(exc), parent=self)
         else:
-            messagebox.showinfo("Generar etiquetas", "Lote de prueba guardado. Las etiquetas siguen en la cola.", parent=self)
+            messagebox.showinfo("Generar etiquetas", "Lote de etiquetas guardado. Las etiquetas siguen en la cola.", parent=self)

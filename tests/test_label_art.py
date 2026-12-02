@@ -37,9 +37,23 @@ class LabelArtTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lote.zip"
             path.write_bytes(b"lote anterior")
-            cases = (pending(id=1, price_ars=None), pending(id=1, presentation="palabra " * 150))
+            cases = (pending(id=1, price_ars=None), pending(id=1, name="Nombre demasiado largo " * 10))
             for row in cases:
                 with self.subTest(row=row["price_ars"]), self.assertRaises(CatalogError):
                     export_label_bundle(path, [pending(), row], 50, 30)
                 self.assertEqual(path.read_bytes(), b"lote anterior")
                 self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_presentation_does_not_affect_preview_or_export(self):
+        candle = pending(name="Vela floral lavanda")
+        expected, _ = render_label(candle, 50, 30)
+        row = {**candle, "presentation": "Detalle largo que no debe imprimirse " * 80}
+        rendered, overflow = render_label(row, 50, 30)
+        self.assertFalse(overflow)
+        self.assertEqual(rendered.tobytes(), expected.tobytes())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lote.zip"
+            export_label_bundle(path, [row], 50, 30)
+            with ZipFile(path) as bundle:
+                with Image.open(io.BytesIO(bundle.read("etiqueta-809.png"))) as exported:
+                    self.assertEqual(exported.tobytes(), expected.tobytes())

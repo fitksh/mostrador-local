@@ -18,7 +18,7 @@ SCHEMA_VERSION = 1
 DATABASE_VERSION = 2
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_THUMBNAIL_BYTES = 96 * 1024
-LABEL_FIELDS = ("name", "presentation", "sale_unit", "price_ars", "plu")
+LABEL_FIELDS = ("name", "sale_unit", "price_ars", "plu")
 SALE_UNITS = {
     "100 gr": "100 g", "kg": "kg", "caja": "caja", "pack": "pack",
     "paquete": "paquete", "bolsa": "bolsa", "unidad": "unidad", "metro": "metro",
@@ -102,9 +102,17 @@ class Catalog:
             row = db.execute("SELECT profile, revision, generated_at, count FROM revision").fetchone()
         return Revision(**dict(row)) if row else None
 
-    def import_file(self, path: Path) -> bool:
+    def import_file(
+        self, path: Path, *, expected_profile: str | None = None, expected_revision: str | None = None,
+    ) -> bool:
         revision, rows = read_snapshot(path)
+        if expected_profile is not None and revision.profile != expected_profile:
+            raise CatalogError("La instantánea recibida corresponde a otro perfil.")
+        if expected_revision is not None and revision.revision != expected_revision:
+            raise CatalogError("El ETag no corresponde a la revisión de la instantánea.")
         with closing(self.connect()) as db, db:
+            # Keep concurrent readers on the old snapshot until the final commit.
+            db.execute("PRAGMA cache_spill = OFF")
             db.execute("BEGIN IMMEDIATE")
             current = db.execute("SELECT * FROM revision").fetchone()
             if current:
@@ -135,7 +143,7 @@ class Catalog:
     @staticmethod
     def _label_products(db):
         return {row["id"]: row for row in db.execute("""
-            SELECT id, name, presentation, sale_unit, price_ars, plu FROM product WHERE active = 1
+            SELECT id, name, sale_unit, price_ars, plu FROM product WHERE active = 1
         """)}
 
     def _queue_label_changes(self, db, previous):
@@ -163,6 +171,22 @@ class Catalog:
                 INSERT OR IGNORE INTO label_queue (product_id, reason)
                 SELECT id, 'Manual' FROM product WHERE id = ? AND active = 1
             """, (product_id,))
+
+    def selected_label_ids(self) -> set[int]:
+        with closing(self.connect()) as db:
+            return {row[0] for row in db.execute("SELECT product_id FROM label_queue WHERE copies > 0")}
+
+    def set_labels_selected(self, product_ids, selected: bool) -> None:
+        ids = ((product_id,) for product_id in product_ids)
+        with closing(self.connect()) as db, db:
+            if selected:
+                db.executemany("""
+                    INSERT INTO label_queue (product_id, reason)
+                    SELECT id, 'Manual' FROM product WHERE id = ? AND active = 1 AND price_ars IS NOT NULL
+                    ON CONFLICT(product_id) DO UPDATE SET copies = 1 WHERE label_queue.copies = 0
+                """, ids)
+            else:
+                db.executemany("UPDATE label_queue SET copies = 0 WHERE product_id = ? AND copies > 0", ids)
 
     def labels(self):
         with closing(self.connect()) as db:
@@ -197,11 +221,19 @@ class Catalog:
             """, (*words, query, plu, plu, query) if words else (plu, query)).fetchall()
 
     def thumbnail(self, product_id: int) -> bytes | None:
-        with closing(self.connect()) as db:
-            row = db.execute("SELECT thumbnail FROM product WHERE id = ?", (product_id,)).fetchone()
-        return row[0] if row else None
+        return self.thumbnails([product_id]).get(product_id)
 
-    def backup(self, path: Path) -> None:
+    def thumbnails(self, product_ids: list[int]) -> dict[int, bytes]:
+        if not product_ids:
+            return {}
+        slots = ", ".join("?" for _ in product_ids)
+        with closing(self.connect()) as db:
+            return dict(db.execute(
+                f"SELECT id, thumbnail FROM product WHERE id IN ({slots}) AND thumbnail IS NOT NULL",
+                product_ids,
+            ).fetchall())
+
+    def backup(self, path: Path, *, verify: bool = False) -> None:
         if self.path.resolve() == path.resolve():
             raise CatalogError("Elegí otro archivo para el respaldo.")
         # Exclusivity avoids overwriting an existing backup or a different SQLite file.
@@ -209,8 +241,19 @@ class Catalog:
             pass
         try:
             with closing(self.connect()) as source, closing(sqlite3.connect(path)) as target:
+                if verify:
+                    source.execute("BEGIN")
+                    revision = source.execute("SELECT * FROM revision").fetchall()
+                    queue = source.execute("SELECT * FROM label_queue ORDER BY product_id").fetchall()
                 source.backup(target)
-        except (OSError, sqlite3.Error):
+                if verify and (
+                    target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                    or target.execute("SELECT * FROM revision").fetchall() != [tuple(row) for row in revision]
+                    or target.execute("SELECT * FROM label_queue ORDER BY product_id").fetchall()
+                    != [tuple(row) for row in queue]
+                ):
+                    raise CatalogError("El respaldo no conservó la revisión y la cola de etiquetas.")
+        except (OSError, sqlite3.Error, CatalogError):
             path.unlink(missing_ok=True)
             raise
 
@@ -243,7 +286,11 @@ def read_snapshot(path: Path) -> tuple[Revision, list[tuple]]:
         snapshot = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise CatalogError("El archivo no contiene un catálogo JSON válido.") from exc
-    if not isinstance(snapshot, dict) or snapshot.get("schema_version") != SCHEMA_VERSION:
+    if (
+        not isinstance(snapshot, dict)
+        or type(snapshot.get("schema_version")) is not int
+        or snapshot["schema_version"] != SCHEMA_VERSION
+    ):
         raise CatalogError("La versión de formato del catálogo es incompatible.")
     profile = snapshot.get("profile")
     if not isinstance(profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", profile):

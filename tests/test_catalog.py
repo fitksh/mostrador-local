@@ -113,6 +113,29 @@ class CatalogTest(unittest.TestCase):
         reopened.add_label(44)
         self.assertEqual({r["id"]: r["reason"] for r in reopened.labels()}, {42: "Cambio", 43: "Manual"})
 
+    def test_selecting_labels_in_bulk_persists_and_keeps_existing_quantities(self):
+        self.write([product(42), product(43), product(44, active=False), product(45, price_ars=None)])
+        self.db.import_file(self.file)
+        self.db.add_label(42)
+        self.db.set_label_copies(42, 4)
+        self.db.set_labels_selected([42, 43, 44, 45, 404], True)
+        self.assertEqual(self.db.selected_label_ids(), {42, 43})
+        self.assertEqual({row["id"]: row["copies"] for row in self.db.labels()}, {42: 4, 43: 1})
+
+        self.db.set_labels_selected([42, 44], False)
+        reopened = Catalog(self.db.path)
+        self.assertEqual(reopened.selected_label_ids(), {43})
+        reopened.set_labels_selected([42], True)
+        self.assertEqual({row["id"]: row["copies"] for row in reopened.labels()}, {42: 1, 43: 1})
+
+    def test_presentation_changes_are_searchable_without_adding_labels(self):
+        self.write([product(42, presentation="Bolsa chica")])
+        self.db.import_file(self.file)
+        self.write([product(42, presentation="Presentación nueva")], when="2026-11-30T21:00:00-03:00")
+        self.db.import_file(self.file)
+        self.assertEqual(self.db.search("presentacion nueva")[0]["id"], 42)
+        self.assertFalse(self.db.labels())
+
     def test_v1_catalog_is_backed_up_and_migrated(self):
         self.write([product(42)])
         self.db.import_file(self.file)

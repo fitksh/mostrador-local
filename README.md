@@ -7,17 +7,32 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 ## Uso
 
 1. Instalá Mostrador Local desde el instalador de Windows x64 y abrilo desde Inicio.
-2. Elegí **Importar catálogo** y seleccioná el JSON preparado para el puesto. La barra inferior muestra la fecha y la revisión activa.
-3. Buscá por nombre, presentación, PLU o código de barras. Usá `Ctrl+F` para volver a buscar, la flecha abajo para ir a los resultados y `Esc` para limpiar la consulta. Las fichas inactivas se identifican al buscarlas.
+2. La aplicación abre la última copia válida y busca actualizaciones en segundo plano al iniciar y cada 10 minutos. También podés usar **Importar catálogo** con un JSON del mismo perfil. La barra inferior muestra la revisión activa y el estado de la sincronización.
+3. Buscá por nombre, presentación, PLU o código de barras. La primera columna muestra la foto local junto a los datos de cada resultado. Usá `Ctrl+F` para volver a buscar, la flecha abajo para ir a los resultados y `Esc` para limpiar la consulta. Las fichas inactivas se identifican al buscarlas.
+   Hacé clic en una foto para abrirla. Usá **Acercar**, **Alejar** o la rueda del mouse para cambiar el zoom y **Ajustar** para volver a ver la foto completa. La vista usa la foto guardada en el catálogo local y funciona sin conexión.
 4. Usá **Guardar respaldo** y elegí un archivo nuevo. Para restaurarlo, cerrá la aplicación, guardá una copia del archivo vigente y colocá el respaldo como `%LOCALAPPDATA%\Mostrador Local\datos\catalogo.sqlite3`. Volvé a abrir la app y comprobá la fecha y revisión.
 
 Al actualizar el programa se conservan los datos en `%LOCALAPPDATA%\Mostrador Local\datos`. Usá la misma cuenta de Windows para acceder a la misma copia de catálogo.
 
+## Preparar la sincronización en el puesto
+
+1. Con la cuenta de Windows del mostrador, copiá la CA pública entregada por el administrador como `%LOCALAPPDATA%\Mostrador Local\datos\mostrador-ca.crt`. Si la carpeta todavía no existe, abrí Mostrador una vez para crearla. La aplicación comprueba la huella SHA-256 DER publicada en [MOST-DOC-4](https://lific.dulceysalado.ar/MOST/pages/15) y usa esa CA para validar el certificado del servidor LAN.
+2. Abrí **Administrador de credenciales → Credenciales de Windows → Agregar una credencial genérica**. En **Dirección** poné `Dulce y Salado/Mostrador Local/aura-local`, en **Usuario** el identificador del puesto (por ejemplo, `netbook-01`) y en **Contraseña** el token entregado por el canal privado, sin el prefijo `Bearer`.
+3. Abrí Mostrador conectado a la LAN del local. Comprobá que la barra inferior muestre **Catálogo sincronizado**. Si hay una copia `aura-local`, seguirá disponible durante la descarga o ante fallos. Para ensayar sin red, cerrá la aplicación, desconectá la LAN, volvé a abrir y verificá una búsqueda y una foto. Al reconectar, la siguiente consulta se hará en el intervalo habitual o al volver a abrir la aplicación.
+
+### Pasar de la base de prueba a `aura-local`
+
+1. Con el perfil `aura-dulce-y-salado` y acceso a la LAN, elegí **Preparar cambio a aura-local** y confirmá. Elegí un archivo de respaldo nuevo fuera de la carpeta de datos. Mostrador verifica la integridad, la revisión y la cola del respaldo, y descarga el catálogo en un SQLite nuevo dentro de la carpeta de datos.
+2. Copiá la ruta del archivo preparado que muestra el aviso. Cerrá todas las ventanas de Mostrador. En la carpeta de datos, renombrá `catalogo.sqlite3` como `catalogo-prueba-archivado.sqlite3` (elegí otro nombre si existe). Renombrá el archivo preparado como `catalogo.sqlite3`.
+3. Abrí Mostrador y verificá la revisión, una búsqueda por código de barras y una foto. Probá también sin red. La base nueva inicia su propia cola. Para revertir el cambio, cerrá Mostrador, archivá la base `aura-local` con otro nombre y copiá el respaldo verificado como `catalogo.sqlite3`.
+
 ## Etiquetas de góndola
 
-La primera importación queda como base. Desde la búsqueda podés agregar un producto a **Etiquetas**. Las importaciones siguientes agregan las altas y los cambios de nombre, presentación, unidad, precio o PLU. En la cola se conserva la cantidad elegida al recibir una revisión nueva. Una cantidad de 0 excluye la ficha del lote de prueba.
+Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.
 
-La vista previa y los PNG de prueba usan la misma plantilla a 203 dpi. Elegí ancho y alto en milímetros y revisá el ajuste de la presentación. **Generar archivos de prueba** guarda un ZIP con un PNG por ficha y un `lote.csv` con las copias y la revisión. La cola conserva los pendientes al exportar. La conexión física y la compatibilidad con la aplicación NIIMBOT se validan en [MOST-4](https://lific.dulceysalado.ar/MOST/issues/MOST-4).
+En **Etiquetas** podés ajustar las cantidades. Desmarcar equivale a guardar 0 copias. Volver a marcar asigna 1 copia. La primera importación queda como base y las siguientes agregan altas y cambios de nombre, unidad, precio o PLU, con las cantidades ya elegidas.
+
+La vista previa y los PNG usan la misma plantilla a 203 dpi, con nombre, precio, unidad y PLU cuando corresponde. Elegí el ancho y el alto en milímetros y usá **Generar etiquetas** para guardar un ZIP con un PNG por ficha y un `lote.csv` con las copias y la revisión. La cola conserva los pendientes al exportar. La conexión física y la compatibilidad con la aplicación NIIMBOT se validan en [MOST-4](https://lific.dulceysalado.ar/MOST/issues/MOST-4).
 
 Al abrir una base de la versión 0.1.0 se crea `catalogo-antes-etiquetas.sqlite3` junto a la base antes de agregar la cola. Ese respaldo permite volver a abrir el catálogo en la versión anterior.
 
@@ -40,6 +55,65 @@ Para generar el instalador se requiere [NSIS](https://nsis.sourceforge.io/Main_P
 ```
 
 El script deja el instalador y el ejecutable en `dist`. Para una actualización, pasá el nuevo número con `-Version`.
+
+### Preparar un lanzamiento Windows
+
+Para distribuir una versión, partí de un commit revisado con todo el código y creá una etiqueta estable `vMAJOR.MINOR.PATCH` sobre ese commit. Usá un checkout limpio de la etiqueta, Python 3.14.6 x64 y NSIS. Por ejemplo, para una versión futura `v0.6.0`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r packaging/requirements.txt
+.\.venv\Scripts\python.exe packaging/release.py --tag v0.6.0 --makensis (Get-Command makensis.exe).Source
+```
+
+Al subir una etiqueta con ese formato, **Preparar instalador Windows x64** ejecuta el mismo paso en GitHub Actions. Se prueban y empaquetan los archivos del commit etiquetado y se entregan dos archivos en `dist/releases/v0.6.0/` y en el artefacto de la ejecución:
+
+- El instalador Windows x64.
+- `manifest.json` con versión, etiqueta, commit, plataforma, herramientas, tamaño y SHA-256 del instalador.
+
+Antes de adjuntar ambos archivos a un borrador de GitHub Releases, cotejá el commit del manifiesto con la etiqueta, verificá la huella con `Get-FileHash -Algorithm SHA256` y probá el instalador en un perfil Windows de ensayo. El workflow deja los archivos listos para esa revisión. La huella permite detectar diferencias de contenido. La distribución automática requiere además autenticar el paquete mediante firma.
+
+El instalador histórico [0.4.0](https://github.com/fitksh/mostrador-local/releases/tag/instalador-0.4.0) incluye sincronización de catálogo y acceso a credenciales de Windows. Su etiqueta `instalador-0.4.0` apunta a `a08db6d`, que carece de esos módulos. Para la compilación con manifiesto usá una etiqueta nueva sobre el código completo probado.
+
+### Canal de actualización del programa
+
+El ejecutable muestra su versión de compilación. Con un canal configurado, consulta en segundo plano al abrir y permite **Buscar actualización** para volver a consultar. **Ver actualización** muestra la versión nueva y sus notas. **Más tarde** aplaza esa versión en el puesto. **Descargar** muestra el progreso y habilita **Abrir carpeta** cuando el archivo queda verificado. Si la aplicación y el paquete firmado admiten la instalación desde Mostrador, aparece **Instalar y reiniciar**. Para habilitar esta opción en un puesto con 0.4.0, primero instalá manualmente una versión que incluya la función.
+
+Al confirmar, Mostrador vuelve a verificar el instalador y guarda una copia comprobada del SQLite en `actualizaciones\respaldos`. El instalador espera el cierre y toma una copia del catálogo cerrado antes de que la versión nueva pueda migrarlo. Conserva el programa anterior en `app-anterior` y le da 30 segundos al nuevo para abrir el catálogo e iniciar el buscador. Si el arranque falla o agota la espera, el instalador repone el programa y el catálogo anteriores y vuelve a abrir Mostrador. El resultado queda en `actualizacion.log`, junto a `app`. El piloto en las netbooks se sigue en [MOST-6](https://lific.dulceysalado.ar/MOST/issues/MOST-6).
+
+#### Recuperar una instalación
+
+Si la versión nueva abre con errores o el proceso se interrumpe, cerrá Mostrador y verificá que el instalador haya terminado. Consultá `actualizacion.log` en la carpeta de instalación, por defecto `%LOCALAPPDATA%\Programs\Mostrador Local`. Si hay una `app-anterior`, archivá `app` cuando exista y renombrá `app-anterior` a `app`. También podés reinstalar el instalador aprobado anterior. Abrí Mostrador y verificá su versión, la búsqueda, las fotos y la cola.
+
+Si la versión nueva cambió el esquema y la anterior no puede leerlo, con Mostrador cerrado aplicá el procedimiento de restauración de **Uso** con el respaldo de `actualizaciones\respaldos` guardado antes del cambio. Conservá el archivo activo para recuperar movimientos posteriores al respaldo.
+
+Se usa NSIS para mantener la instalación por usuario. El repositorio de GitHub es público. El canal distribuye solo el instalador aprobado y su índice firmado desde un directorio HTTPS de solo lectura con acceso restringido a la red de los puestos. La cuenta de publicación conserva el acceso a GitHub y la clave privada de firma. La aplicación usa la clave pública Ed25519 que se le entrega por un canal de confianza y verifica la firma, la versión estable, Windows x64, el tamaño y SHA-256.
+
+#### Preparar un ensayo o un lanzamiento aprobado
+
+1. En el equipo de publicación, generá una clave privada protegida y guardala fuera del repositorio, en una carpeta con acceso restringido. Usá una clave independiente para el ensayo.
+
+   ```powershell
+   python -m mostrador.release_signing keygen --key 'C:\Publicacion\mostrador-ed25519.pem'
+   ```
+
+2. Por cada lanzamiento aprobado, probá el instalador generado desde la etiqueta y firmá el manifiesto junto con una nota breve en UTF-8.
+
+   ```powershell
+   python -m mostrador.release_signing sign --key 'C:\Publicacion\mostrador-ed25519.pem' --manifest .\dist\releases\v0.6.0\manifest.json --notes 'C:\Publicacion\notas.txt'
+   ```
+
+3. En el directorio servido por HTTPS, copiá el EXE a `v0.6.0/MostradorLocal-0.6.0-windows-x64.exe`. Después de verificar que ese archivo se puede descargar, publicá el `latest.json` firmado en la raíz del canal con un reemplazo atómico. Mantené cada instalador publicado en una ruta fija. El servidor debe entregar los archivos directamente.
+4. En un perfil Windows de ensayo, creá `%LOCALAPPDATA%\Mostrador Local\actualizaciones\canal.json`. Usá la URL del directorio de distribución y la clave pública hexadecimal que devolvió el comando `keygen`.
+
+   ```json
+   {
+     "url": "https://distribucion.example.test/mostrador/",
+     "public_key": "<clave pública hexadecimal de 64 caracteres>"
+   }
+   ```
+
+   Si el servidor usa una CA privada, colocá su certificado público confiable en `actualizaciones\canal-ca.crt`. En ausencia de ese archivo se usan las CA del sistema. Conservá la verificación TLS y entregá la clave pública y la CA por un medio de confianza del administrador. Mantené independientes los archivos y las credenciales de sincronización del catálogo.
+5. Abrí una versión inferior en el perfil de ensayo y probá disponibilidad, aplazamiento, búsqueda manual, descarga y búsqueda de catálogo sin red. El último índice válido se vuelve a verificar al leerlo del disco y puede reutilizarse durante seis horas. La búsqueda manual consulta el servidor. Los instaladores verificados quedan en `actualizaciones\preparadas`, fuera de la carpeta `datos`.
 
 ## Archivo de intercambio
 

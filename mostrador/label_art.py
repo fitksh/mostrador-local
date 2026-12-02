@@ -35,7 +35,8 @@ def _wrap(draw, value, font, max_width):
     line = ""
     for word in value.split():
         combined = f"{line} {word}" if line else word
-        if line and draw.textlength(combined, font=font) > max_width:
+        left, _, right, _ = draw.textbbox((0, 0), combined, font=font, anchor="lt")
+        if line and right - left > max_width:
             lines.append(line)
             line = word
         else:
@@ -45,7 +46,7 @@ def _wrap(draw, value, font, max_width):
     return lines
 
 
-def render_label(row, width_mm, height_mm, include_presentation=True):
+def render_label(row, width_mm, height_mm):
     validate_roll(width_mm, height_mm)
     width, height = (round(mm * DPI / 25.4) for mm in (width_mm, height_mm))
     margin = round(2 * DPI / 25.4)
@@ -54,28 +55,25 @@ def render_label(row, width_mm, height_mm, include_presentation=True):
     draw = ImageDraw.Draw(image)
     name_font, body_font, price_font = _font(26, True), _font(19), _font(42, True)
     name = _wrap(draw, row["name"], name_font, usable)
-    description = _wrap(draw, row["presentation"], body_font, usable) if include_presentation else []
     footer = f"por {SALE_UNITS[row['sale_unit']]}"
     if row["plu"] is not None:
         footer += f"  ·  PLU {row['plu']}"
-    blocks = [(name, name_font), (description, body_font), ([format_price(row["price_ars"])], price_font), ([footer], body_font)]
+    blocks = [(name, name_font), ([format_price(row["price_ars"])], price_font), ([footer], body_font)]
     y = margin
     overflow = False
     for lines, font in blocks:
-        if not lines:
-            continue
         line_height = sum(font.getmetrics()) + 2
         for line in lines:
-            bounds = draw.textbbox((margin, y), line, font=font, anchor="lt")
-            if bounds[0] < margin or bounds[2] > width - margin or bounds[3] > height - margin:
+            left, _, right, bottom = draw.textbbox((0, y), line, font=font, anchor="lt")
+            if right - left > usable or bottom > height - margin:
                 overflow = True
-            draw.text((margin, y), line, font=font, fill=0, anchor="lt")
+            draw.text((margin - left, y), line, font=font, fill=0, anchor="lt")
             y += line_height
         y += 4
     return image.point(lambda value: 0 if value < 170 else 255, mode="1"), overflow
 
 
-def export_label_bundle(path: Path, rows, width_mm, height_mm, include_presentation=True):
+def export_label_bundle(path: Path, rows, width_mm, height_mm):
     rows = [row for row in rows if row["copies"] > 0]
     if not rows:
         raise CatalogError("Asigná al menos una copia antes de generar el lote.")
@@ -91,7 +89,7 @@ def export_label_bundle(path: Path, rows, width_mm, height_mm, include_presentat
             for row in rows:
                 if row["price_ars"] is None:
                     raise CatalogError(f"{row['name']} tiene el precio pendiente. Dejá sus copias en 0 para excluirlo del lote.")
-                image, overflow = render_label(row, width_mm, height_mm, include_presentation)
+                image, overflow = render_label(row, width_mm, height_mm)
                 if overflow:
                     raise CatalogError(f"El texto de {row['name']} excede el tamaño de la etiqueta.")
                 filename = f"etiqueta-{row['id']}.png"
