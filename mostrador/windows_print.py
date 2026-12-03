@@ -1,4 +1,4 @@
-"""Imprime lotes de Mostrador con el controlador USB de Windows."""
+"""Imprime lotes de Mostrador por USB o por Bluetooth en Windows."""
 
 import ctypes as ct
 import os
@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic, sleep
 
+from mostrador.bluetooth_print import BluetoothPrintError, send_bluetooth
 from mostrador.label_art import DPI, iter_label_images
 
 
@@ -20,10 +21,11 @@ class LabelPrintError(RuntimeError):
 class PrintReceipt:
     printer: str
     job_ids: tuple[int, ...]
+    confirmed_copies: int = 0
 
     @property
     def copies(self):
-        return len(self.job_ids)
+        return len(self.job_ids) if self.job_ids else self.confirmed_copies
 
 
 class _PrinterInfo(ct.Structure):
@@ -270,11 +272,19 @@ class _WindowsPrinter:
             sleep(0.2)
 
 
-def print_label_batch(rows, width_mm, height_mm):
+def print_label_batch(rows, width_mm, height_mm, *, connection="USB"):
     if not _PRINT_LOCK.acquire(blocking=False):
         raise LabelPrintError("Ya hay un lote de etiquetas en preparación.")
     try:
         images = [(image, row["copies"]) for row, image in iter_label_images(rows, width_mm, height_mm)]
+        if connection == "Bluetooth":
+            try:
+                name, copies = send_bluetooth(images)
+            except BluetoothPrintError as exc:
+                raise LabelPrintError(str(exc)) from exc
+            return PrintReceipt(name, (), copies)
+        if connection != "USB":
+            raise LabelPrintError("Elegí USB o Bluetooth para imprimir.")
         printer = _WindowsPrinter()
         name, port = printer.find_printer()
         return printer.send(name, port, (width_mm, height_mm), images)

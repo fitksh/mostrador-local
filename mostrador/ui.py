@@ -43,6 +43,7 @@ class CounterWindow:
         self.photo_window = None
         self.marked = set()
         self.labels = None
+        self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
         self.ca_path = catalog.path.parent / CA_FILENAME
@@ -270,7 +271,8 @@ class CounterWindow:
 
     def open_labels(self, preferred=None):
         if self.labels is None or not self.labels.winfo_exists():
-            self.labels = LabelWindow(self.root, self.catalog, on_queue_changed=self.refresh_checks)
+            self.labels = LabelWindow(self.root, self.catalog, print_connection=self.label_connection,
+                                      on_queue_changed=self.refresh_checks)
         if preferred is not None:
             self.labels.refresh(preferred)
         self.labels.lift()

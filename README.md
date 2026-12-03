@@ -32,7 +32,12 @@ Marcá la casilla de la última columna para incluir un producto en el lote. Con
 
 En **Etiquetas** podés ajustar las cantidades. Desmarcar equivale a guardar 0 copias. Volver a marcar asigna 1 copia. La primera importación queda como base y las siguientes agregan altas y cambios de nombre, unidad, precio o PLU, con las cantidades ya elegidas.
 
-La vista previa, la impresión y los PNG usan la misma plantilla a 203 dpi. Elegí el ancho y el alto según el rollo y guardá las cantidades. Para la B3S_P, conectá el cable USB de datos y verificá que Windows tenga su controlador de impresión. **Imprimir etiquetas** envía cada copia como un trabajo separado a la cola USB de Windows y muestra los números de inicio y fin del lote. Comprobá la salida en el papel antes de reenviar o desmarcar productos. El lote sigue disponible en Mostrador después del envío.
+La vista previa, la impresión y los PNG usan la misma plantilla a 203 dpi. Elegí el ancho y el alto según el rollo, guardá las cantidades y elegí la conexión de la B3S_P en **Etiquetas**.
+
+- **USB** requiere un cable de datos y el controlador de impresión de Windows. Mostrador envía cada copia como un trabajo separado a la cola de Windows y muestra los números de trabajo.
+- **Bluetooth** requiere emparejar antes una NIIMBOT B3S_P en Windows. Desconectá el cable y la sesión del celular. Con un rollo con huecos, Mostrador envía y confirma una copia a la vez directamente con la impresora.
+
+Usá **Imprimir etiquetas** para ambas conexiones. Comprobá la salida en papel antes de reenviar o desmarcar productos. El lote sigue disponible en Mostrador después de imprimir.
 
 **Generar etiquetas** guarda un ZIP con un PNG por ficha y un `lote.csv` con las copias y la revisión. La cola conserva los pendientes al exportar. Las pruebas físicas se registran en [MOST-4](https://lific.dulceysalado.ar/MOST/issues/MOST-4).
 

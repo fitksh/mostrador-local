@@ -16,7 +16,7 @@ from mostrador.windows_print import print_label_batch
 
 
 class LabelWindow(tk.Toplevel):
-    def __init__(self, parent, catalog, *, on_queue_changed=None):
+    def __init__(self, parent, catalog, *, print_connection, on_queue_changed=None):
         super().__init__(parent)
         self.title("Etiquetas de góndola")
         self.transient(parent)
@@ -26,6 +26,7 @@ class LabelWindow(tk.Toplevel):
         self.geometry(f"{width}x{height}")
         self.catalog = catalog
         self.on_queue_changed = on_queue_changed
+        self.print_connection = print_connection
         self.rows = {}
         self.image = None
         self.print_job = None
@@ -89,9 +90,17 @@ class LabelWindow(tk.Toplevel):
         self.summary.grid(row=2, column=0, sticky="w")
         actions = ttk.Frame(frame)
         actions.grid(row=2, column=1, sticky="e", pady=(10, 0))
-        self.export_button = ttk.Button(actions, text="Generar etiquetas…", command=self.export_bundle)
+        connection = ttk.Frame(actions)
+        connection.pack(anchor="e", pady=(0, 5))
+        ttk.Label(connection, text="Conexión").pack(side="left", padx=(0, 6))
+        self.connection_selector = ttk.Combobox(connection, textvariable=self.print_connection,
+            values=("USB", "Bluetooth"), state="readonly", width=10)
+        self.connection_selector.pack(side="left")
+        buttons = ttk.Frame(actions)
+        buttons.pack(anchor="e")
+        self.export_button = ttk.Button(buttons, text="Generar etiquetas…", command=self.export_bundle)
         self.export_button.pack(side="left", padx=(0, 6))
-        self.print_button = ttk.Button(actions, text="Imprimir etiquetas", command=self.print_labels)
+        self.print_button = ttk.Button(buttons, text="Imprimir etiquetas", command=self.print_labels)
         self.print_button.pack(side="left")
         self.print_status = ttk.Label(frame, wraplength=620)
         self.print_status.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
@@ -214,12 +223,14 @@ class LabelWindow(tk.Toplevel):
             return
 
         result = self.print_job = SimpleQueue()
+        connection = self.print_connection.get()
         self.print_button.configure(state="disabled")
-        self.print_status.configure(text="Enviando el lote a la impresora USB…")
+        self.connection_selector.configure(state="disabled")
+        self.print_status.configure(text=f"Enviando el lote por {connection}…")
 
         def worker():
             try:
-                receipt = print_label_batch(rows, *dimensions)
+                receipt = print_label_batch(rows, *dimensions, connection=connection)
             except Exception as exc:
                 result.put((None, str(exc)))
             else:
@@ -235,13 +246,17 @@ class LabelWindow(tk.Toplevel):
             self.after(100, self.poll_print)
             return
         self.print_job = None
+        self.connection_selector.configure(state="readonly")
         self.print_button.configure(state="normal" if any(row["copies"] for row in self.rows.values()) else "disabled")
         if error is not None:
             self.print_status.configure(text="No se completó el envío del lote.")
             messagebox.showerror("Imprimir etiquetas", error, parent=self)
-        else:
+        elif receipt.job_ids:
             if receipt.copies == 1:
                 jobs = f"trabajo {receipt.job_ids[0]}"
             else:
                 jobs = f"primer trabajo {receipt.job_ids[0]}, último {receipt.job_ids[-1]}"
             self.print_status.configure(text=f"{receipt.copies} etiquetas enviadas a {receipt.printer} · {jobs}.")
+        else:
+            count = "1 etiqueta" if receipt.copies == 1 else f"{receipt.copies} etiquetas"
+            self.print_status.configure(text=f"{receipt.printer} confirmó {count} por Bluetooth.")
