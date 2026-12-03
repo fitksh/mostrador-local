@@ -4,12 +4,15 @@ import sqlite3
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Thread
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
 from mostrador.catalog import CatalogError, format_price
 from mostrador.label_art import DEFAULT_HEIGHT_MM, DEFAULT_WIDTH_MM, export_label_bundle, render_label
+from mostrador.windows_print import print_label_batch
 
 
 class LabelWindow(tk.Toplevel):
@@ -25,6 +28,8 @@ class LabelWindow(tk.Toplevel):
         self.on_queue_changed = on_queue_changed
         self.rows = {}
         self.image = None
+        self.print_job = None
+        self.protocol("WM_DELETE_WINDOW", self.close)
         self.copies = tk.StringVar(self, "1")
         self.width_mm = tk.StringVar(self, str(DEFAULT_WIDTH_MM))
         self.height_mm = tk.StringVar(self, str(DEFAULT_HEIGHT_MM))
@@ -82,8 +87,14 @@ class LabelWindow(tk.Toplevel):
 
         self.summary = ttk.Label(frame, padding=(0, 10, 0, 0))
         self.summary.grid(row=2, column=0, sticky="w")
-        self.export_button = ttk.Button(frame, text="Generar etiquetas…", command=self.export_bundle)
-        self.export_button.grid(row=2, column=1, sticky="e", pady=(10, 0))
+        actions = ttk.Frame(frame)
+        actions.grid(row=2, column=1, sticky="e", pady=(10, 0))
+        self.export_button = ttk.Button(actions, text="Generar etiquetas…", command=self.export_bundle)
+        self.export_button.pack(side="left", padx=(0, 6))
+        self.print_button = ttk.Button(actions, text="Imprimir etiquetas", command=self.print_labels)
+        self.print_button.pack(side="left")
+        self.print_status = ttk.Label(frame, wraplength=620)
+        self.print_status.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.refresh()
 
     def refresh(self, preferred=None, *, keep_quantity=False):
@@ -113,6 +124,7 @@ class LabelWindow(tk.Toplevel):
         summary = f"{len(self.rows)} productos en cola · {count} copias en el lote"
         self.summary.configure(text=summary if self.rows else "Agregá un producto desde el buscador para comenzar.")
         self.export_button.configure(state="normal" if count else "disabled")
+        self.print_button.configure(state="normal" if count and self.print_job is None else "disabled")
         if editing and selected == (selected_id,) and self.rows[selected_id]["copies"] == old_row["copies"]:
             self.preview()
         else:
@@ -182,3 +194,50 @@ class LabelWindow(tk.Toplevel):
             messagebox.showerror("Generar etiquetas", str(exc), parent=self)
         else:
             messagebox.showinfo("Generar etiquetas", "Lote de etiquetas guardado. Las etiquetas siguen en la cola.", parent=self)
+
+    def close(self):
+        if self.print_job is None:
+            self.destroy()
+
+    def print_labels(self):
+        if self.print_job is not None:
+            return
+        selected = self.table.selection()
+        if selected and self.copies.get() != str(self.rows[selected[0]]["copies"]):
+            messagebox.showerror("Imprimir etiquetas", "Guardá la cantidad editada antes de imprimir.", parent=self)
+            return
+        try:
+            dimensions = self.dimensions()
+            rows = self.catalog.labels()
+        except (CatalogError, sqlite3.Error) as exc:
+            messagebox.showerror("Imprimir etiquetas", str(exc), parent=self)
+            return
+
+        result = self.print_job = SimpleQueue()
+        self.print_button.configure(state="disabled")
+        self.print_status.configure(text="Enviando el lote a la impresora USB…")
+
+        def worker():
+            try:
+                receipt = print_label_batch(rows, *dimensions)
+            except Exception as exc:
+                result.put((None, str(exc)))
+            else:
+                result.put((receipt, None))
+
+        Thread(target=worker, name="mostrador-print", daemon=False).start()
+        self.after(100, self.poll_print)
+
+    def poll_print(self):
+        try:
+            receipt, error = self.print_job.get_nowait()
+        except Empty:
+            self.after(100, self.poll_print)
+            return
+        self.print_job = None
+        self.print_button.configure(state="normal" if any(row["copies"] for row in self.rows.values()) else "disabled")
+        if error is not None:
+            self.print_status.configure(text="No se completó el envío del lote.")
+            messagebox.showerror("Imprimir etiquetas", error, parent=self)
+        else:
+            self.print_status.configure(text=f"{receipt.copies} etiquetas enviadas a {receipt.printer} · trabajo {receipt.job_id}.")

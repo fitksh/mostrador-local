@@ -147,11 +147,24 @@ def _draw_compact_label(draw, row, height, margin, usable):
     return overflow
 
 
-def export_label_bundle(path: Path, rows, width_mm, height_mm):
+def iter_label_images(rows, width_mm, height_mm):
     rows = [row for row in rows if row["copies"] > 0]
     if not rows:
         raise CatalogError("Asigná al menos una copia antes de generar el lote.")
+    return ((row, _label_image(row, width_mm, height_mm)) for row in rows)
 
+
+def _label_image(row, width_mm, height_mm):
+    if row["price_ars"] is None:
+        raise CatalogError(f"{row['name']} tiene el precio pendiente. Dejá sus copias en 0 para excluirlo del lote.")
+    image, overflow = render_label(row, width_mm, height_mm)
+    if overflow:
+        raise CatalogError(f"El texto de {row['name']} excede el tamaño de la etiqueta.")
+    return image
+
+
+def export_label_bundle(path: Path, rows, width_mm, height_mm):
+    images = iter_label_images(rows, width_mm, height_mm)
     temporary = None
     try:
         with NamedTemporaryFile(dir=path.parent, prefix=".etiquetas-", delete=False) as file:
@@ -160,12 +173,7 @@ def export_label_bundle(path: Path, rows, width_mm, height_mm):
             manifest = io.StringIO(newline="")
             writer = csv.writer(manifest)
             writer.writerow(["archivo", "id_producto", "plu", "copias", "precio_ars", "unidad", "ancho_mm", "alto_mm", "dpi", "perfil", "revision"])
-            for row in rows:
-                if row["price_ars"] is None:
-                    raise CatalogError(f"{row['name']} tiene el precio pendiente. Dejá sus copias en 0 para excluirlo del lote.")
-                image, overflow = render_label(row, width_mm, height_mm)
-                if overflow:
-                    raise CatalogError(f"El texto de {row['name']} excede el tamaño de la etiqueta.")
+            for row, image in images:
                 filename = f"etiqueta-{row['id']}.png"
                 with io.BytesIO() as output:
                     image.save(output, format="PNG", dpi=(DPI, DPI))
