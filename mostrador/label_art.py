@@ -13,8 +13,7 @@ from mostrador.catalog import SALE_UNITS, CatalogError, format_price
 
 
 DPI = 203
-DEFAULT_WIDTH_MM = 50
-DEFAULT_HEIGHT_MM = 30
+DEFAULT_WIDTH_MM, DEFAULT_HEIGHT_MM = 70, 40
 
 
 def validate_roll(width: int, height: int) -> None:
@@ -46,6 +45,73 @@ def _wrap(draw, value, font, max_width):
     return lines
 
 
+def _text_size(draw, text, font):
+    left, _, right, bottom = draw.textbbox((0, 0), text, font=font, anchor="lt")
+    return right - left, bottom
+
+
+def _draw_at(draw, text, font, x, y):
+    left, _, _, _ = draw.textbbox((0, 0), text, font=font, anchor="lt")
+    draw.text((x - left, y), text, font=font, fill=0, anchor="lt")
+
+
+def _ellipsize(draw, text, font, max_width):
+    while _text_size(draw, text + "…", font)[0] > max_width:
+        text = text[:-1].rstrip()
+    return text + "…"
+
+
+def _draw_shelf_label(draw, row, width, height, margin):
+    usable = width - 2 * margin
+    unit = f"por {SALE_UNITS[row['sale_unit']]}"
+    unit_font = _font(27)
+    unit_top = height - margin - _text_size(draw, unit, unit_font)[1]
+
+    plu = "" if row["plu"] is None else str(row["plu"])
+    plu_font = _font(32, True)
+    plu_width, plu_height = _text_size(draw, plu, plu_font)
+    price_width = usable - (plu_width + 18 if plu else 0)
+    price = format_price(row["price_ars"])
+    for size in range(78, 23, -2):
+        price_font = _font(size, True)
+        price_span, price_height = _text_size(draw, price, price_font)
+        if price_span <= price_width:
+            break
+    else:
+        return True
+
+    price_bottom = unit_top - 8
+    price_top = price_bottom - price_height
+    name_height = price_top - margin - 16
+    for size in range(48, 31, -1):
+        name_font = _font(size, True)
+        line_height = sum(name_font.getmetrics())
+        lines = _wrap(draw, row["name"], name_font, usable)
+        if (len(lines) <= 2 and len(lines) * line_height <= name_height
+                and all(_text_size(draw, line, name_font)[0] <= usable for line in lines)):
+            break
+    else:
+        max_lines = min(3, name_height // line_height)
+        if not max_lines:
+            return True
+        visible = lines[:max_lines]
+        lines = [
+            _ellipsize(draw, line, name_font, usable)
+            if _text_size(draw, line, name_font)[0] > usable
+            or (index == max_lines - 1 and len(lines) > max_lines)
+            else line
+            for index, line in enumerate(visible)
+        ]
+
+    for index, line in enumerate(lines):
+        _draw_at(draw, line, name_font, margin, margin + index * line_height)
+    _draw_at(draw, price, price_font, margin, price_top)
+    _draw_at(draw, unit, unit_font, margin, unit_top)
+    if plu:
+        _draw_at(draw, plu, plu_font, width - margin - plu_width, price_bottom - plu_height)
+    return False
+
+
 def render_label(row, width_mm, height_mm):
     validate_roll(width_mm, height_mm)
     width, height = (round(mm * DPI / 25.4) for mm in (width_mm, height_mm))
@@ -53,6 +119,14 @@ def render_label(row, width_mm, height_mm):
     usable = width - 2 * margin
     image = Image.new("L", (width, height), 255)
     draw = ImageDraw.Draw(image)
+    if (width_mm, height_mm) == (70, 40):
+        overflow = _draw_shelf_label(draw, row, width, height, margin)
+    else:
+        overflow = _draw_compact_label(draw, row, height, margin, usable)
+    return image.point(lambda value: 0 if value < 170 else 255, mode="1"), overflow
+
+
+def _draw_compact_label(draw, row, height, margin, usable):
     name_font, body_font, price_font = _font(26, True), _font(19), _font(42, True)
     name = _wrap(draw, row["name"], name_font, usable)
     footer = f"por {SALE_UNITS[row['sale_unit']]}"
@@ -70,7 +144,7 @@ def render_label(row, width_mm, height_mm):
             draw.text((margin - left, y), line, font=font, fill=0, anchor="lt")
             y += line_height
         y += 4
-    return image.point(lambda value: 0 if value < 170 else 255, mode="1"), overflow
+    return overflow
 
 
 def export_label_bundle(path: Path, rows, width_mm, height_mm):

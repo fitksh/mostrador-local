@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from mostrador.catalog import CatalogError
-from mostrador.label_art import export_label_bundle, render_label
+from mostrador.label_art import DEFAULT_HEIGHT_MM, DEFAULT_WIDTH_MM, export_label_bundle, render_label
 
 
 def pending(**updates):
@@ -18,6 +18,43 @@ def pending(**updates):
 
 
 class LabelArtTest(unittest.TestCase):
+    def test_shelf_label_uses_full_roll_and_exports_the_preview(self):
+        row = pending(name="Aceite de coco neutro Entrenuts 1000 cc", price_ars=18000, plu=9000, copies=1)
+        dimensions = DEFAULT_WIDTH_MM, DEFAULT_HEIGHT_MM
+        self.assertEqual(dimensions, (70, 40))
+        image, overflow = render_label(row, *dimensions)
+        self.assertFalse(overflow)
+        self.assertEqual(image.size, (559, 320))
+        ink = ImageOps.invert(image.convert("L"))
+        name = ink.crop((0, 0, 559, 150)).getbbox()
+        price = ink.crop((0, 160, 355, 278)).getbbox()
+        self.assertGreater(name[3] - name[1], 55)
+        self.assertGreater(price[3] - price[1], 50)
+        code = ink.crop((400, 185, 559, 278)).getbbox()
+        self.assertIsNotNone(code)
+        self.assertLess(code[2] - code[0], 90)
+        self.assertGreaterEqual(code[3] - code[1], 21)
+        without_plu, _ = render_label({**row, "plu": None}, *dimensions)
+        self.assertIsNone(ImageOps.invert(without_plu.convert("L")).crop((400, 185, 559, 278)).getbbox())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lote.zip"
+            export_label_bundle(path, [row], *dimensions)
+            with ZipFile(path) as bundle, Image.open(io.BytesIO(bundle.read("etiqueta-809.png"))) as exported:
+                self.assertEqual(exported.mode, "1")
+                self.assertAlmostEqual(exported.info["dpi"][0], 203, places=1)
+                self.assertEqual(exported.tobytes(), image.tobytes())
+
+    def test_shelf_label_fits_long_name_and_maximum_supported_price(self):
+        row = pending(name="Mezcla de frutos secos " * 10, price_ars=999_999_999_999, plu=999999)
+        image, overflow = render_label(row, 70, 40)
+        self.assertFalse(overflow)
+        left, top, right, bottom = ImageOps.invert(image.convert("L")).getbbox()
+        self.assertGreaterEqual(left, 16)
+        self.assertGreaterEqual(top, 16)
+        self.assertLessEqual(right, 559 - 16)
+        self.assertLessEqual(bottom, 320 - 16)
+
     def test_bundle_reuses_rendered_image_and_preserves_copies(self):
         row = pending()
         expected, overflow = render_label(row, 50, 30)
