@@ -29,6 +29,21 @@ class CatalogTest(unittest.TestCase):
         self.file.write_text(json.dumps(snapshot), encoding="utf-8")
         return snapshot
 
+    def test_setting_copies_adds_a_product_directly_from_catalog(self):
+        self.write([product(1), product(2, price_ars=None), product(3, active=False)])
+        self.db.import_file(self.file)
+        self.db.set_label_copies(1, 0)
+        self.assertEqual(self.db.labels(), [])
+
+        self.db.set_label_copies(1, 3)
+        self.assertEqual([(row["id"], row["copies"], row["reason"]) for row in self.db.labels()], [(1, 3, "Manual")])
+        self.db.set_label_copies(1, 0)
+        self.assertEqual(self.db.selected_label_ids(), set())
+        for product_id in (2, 3):
+            with self.assertRaisesRegex(CatalogError, "activo y tener precio"):
+                self.db.set_label_copies(product_id, 1)
+        self.assertEqual([row["id"] for row in self.db.labels()], [1])
+
     def test_search_restart_and_duplicate_import(self):
         self.write([product(42), product(43, name="Anís", presentation="Frasco de 250 g", barcode="000555", plu=None, price_ars=None)])
         self.assertTrue(self.db.import_file(self.file))

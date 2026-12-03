@@ -12,17 +12,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo validar Python.' }
     $versionDir = New-Item -Path (Join-Path $root 'build/version') -ItemType Directory -Force
     $versionFile = Join-Path $versionDir.FullName 'app-version.txt'
+    $icon = Join-Path $root 'mostrador/icono.ico'
+    $logo = Join-Path $root 'mostrador/logo.png'
     Set-Content -LiteralPath $versionFile -Value $Version -Encoding Ascii
-    & $Python -m PyInstaller --noconfirm --onedir --windowed --name MostradorLocal `
+    & $Python -m PyInstaller --noconfirm --onedir --windowed --name Mostral `
+        --icon $icon --add-data "${icon}:mostrador" --add-data "${logo}:mostrador" `
         --add-data "${versionFile}:mostrador" `
         --paths $root --distpath (Join-Path $root 'dist') `
         --workpath (Join-Path $root 'build') --specpath (Join-Path $root 'build') `
         (Join-Path $root 'mostrador/__main__.py')
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo empaquetar Mostrador Local.' }
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo empaquetar Mostral.' }
 
-    $app = Join-Path $root 'dist/MostradorLocal'
-    $out = Join-Path $root "dist/MostradorLocal-$Version-windows-x64.exe"
-    & $MakeNsis "/DAPP_VERSION=$Version" "/DAPP_DIR=$app" "/DOUTPUT_EXE=$out" `
+    $app = Join-Path $root 'dist/Mostral'
+    $out = Join-Path $root "dist/Mostral-$Version-windows-x64.exe"
+    & $MakeNsis "/DAPP_VERSION=$Version" "/DAPP_DIR=$app" "/DOUTPUT_EXE=$out" "/DAPP_ICON=$icon" `
         (Join-Path $PSScriptRoot 'mostrador.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo generar el instalador.' }
     Get-FileHash -LiteralPath $out -Algorithm SHA256

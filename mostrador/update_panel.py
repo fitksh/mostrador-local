@@ -7,6 +7,7 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 from tkinter import ttk
 
+from mostrador.branding import APP_NAME
 from mostrador.updates import CONFIG_NAME, INSTALL_MODE, UpdateChannel, UpdateError
 
 
@@ -83,7 +84,7 @@ class UpdatePanel(ttk.Frame):
             return
         release = self.release
         self.details = dialog = tk.Toplevel(self)
-        dialog.title("Actualización de Mostrador Local")
+        dialog.title(f"Actualización de {APP_NAME}")
         dialog.transient(self.winfo_toplevel())
         frame = ttk.Frame(dialog, padding=16)
         frame.pack(fill="both", expand=True)
@@ -144,7 +145,7 @@ class UpdatePanel(ttk.Frame):
             else:
                 self.events.put(("result", result))
 
-        Thread(target=worker, name="mostrador-updates", daemon=True).start()
+        Thread(target=worker, name="mostral-updates", daemon=True).start()
         self.callback = self.after(100, self.poll, on_result)
 
     def poll(self, on_result):

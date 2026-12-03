@@ -11,6 +11,7 @@ from urllib.error import URLError
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from mostrador.branding import APP_NAME, LEGACY_NAME, profile_directory
 from mostrador.install_update import launch_update
 from mostrador.release_signing import sign_release
 from mostrador.updates import CACHE_NAME, CONFIG_NAME, INSTALL_MODE, Release, UpdateChannel, UpdateError, version_key
@@ -34,17 +35,17 @@ class UpdateTests(unittest.TestCase):
         self.channel = UpdateChannel(self.directory, "0.4.9")
         self.channel.opener = Mock()
 
-    def manifest(self, version="0.4.10"):
+    def manifest(self, version="0.4.10", *, executable="MostradorLocal"):
         return {
             "schema": 1, "version": version, "tag": f"v{version}", "commit": "a" * 40, "platform": "windows-x64",
             "installer": {
-                "filename": f"MostradorLocal-{version}-windows-x64.exe",
+                "filename": f"{executable}-{version}-windows-x64.exe",
                 "size": len(self.binary), "sha256": hashlib.sha256(self.binary).hexdigest(),
             },
         }
 
-    def sign(self, version="0.4.10", *, key=None, mode=None):
-        manifest = self.manifest(version)
+    def sign(self, version="0.4.10", *, key=None, mode=None, executable="MostradorLocal"):
+        manifest = self.manifest(version, executable=executable)
         if mode is not None:
             manifest["install_mode"] = mode
         source = self.directory / "manifest.json"
@@ -52,6 +53,20 @@ class UpdateTests(unittest.TestCase):
         (self.directory / manifest["installer"]["filename"]).write_bytes(self.binary)
         index = sign_release(source, key or self.key, "Corrección de búsqueda")
         return index.read_bytes()
+
+    def test_signed_channel_accepts_the_new_and_legacy_installer_names(self):
+        for executable in (APP_NAME, "MostradorLocal"):
+            with self.subTest(executable=executable):
+                release = self.channel.verify_index(self.sign("0.5.4", mode=INSTALL_MODE, executable=executable))
+                self.assertEqual(release.filename, f"{executable}-0.5.4-windows-x64.exe")
+                self.assertEqual(release.install_mode, INSTALL_MODE)
+
+    def test_existing_windows_catalog_keeps_its_profile_and_channel(self):
+        self.assertEqual(profile_directory(self.directory), self.directory / APP_NAME)
+        legacy = self.directory / LEGACY_NAME
+        (legacy / "datos").mkdir(parents=True)
+        (legacy / "datos" / "catalogo.sqlite3").touch()
+        self.assertEqual(profile_directory(self.directory), legacy)
 
     def test_only_recognized_installation_mode_survives_signature_verification(self):
         for mode in (INSTALL_MODE, "future-updater", None):

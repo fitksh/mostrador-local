@@ -1,4 +1,4 @@
-"""Imprime lotes de Mostrador por USB o por Bluetooth en Windows."""
+"""Imprime lotes de Mostral por USB o por Bluetooth en Windows."""
 
 import ctypes as ct
 import os
@@ -229,7 +229,7 @@ class _WindowsPrinter:
         return PrintReceipt(name, tuple(job_ids))
 
     def send_page(self, dc, info, pixels, width, height):
-        document = _DocInfo(ct.sizeof(_DocInfo), "Mostrador Local - Etiquetas", None, None, 0)
+        document = _DocInfo(ct.sizeof(_DocInfo), "Mostral - Etiquetas", None, None, 0)
         job_id = self.start_doc(dc, ct.byref(document))
         if job_id <= 0:
             raise _windows_error("Windows no inició el trabajo de etiquetas")

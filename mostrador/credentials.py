@@ -1,13 +1,16 @@
-"""Credencial genérica del usuario de Windows que ejecuta Mostrador."""
+"""Credencial genérica del usuario de Windows que ejecuta Mostral."""
 
 import ctypes
 import re
 import sys
 from ctypes import wintypes
 
+from mostrador.branding import APP_NAME, LEGACY_NAME
 
-CREDENTIAL_TARGET = "Dulce y Salado/Mostrador Local/aura-local"
+CREDENTIAL_TARGET = f"Dulce y Salado/{APP_NAME}/aura-local"
+LEGACY_TARGET = f"Dulce y Salado/{LEGACY_NAME}/aura-local"
 CRED_TYPE_GENERIC = 1
+ERROR_NOT_FOUND = 1168
 
 
 class CredentialError(ValueError):
@@ -35,7 +38,7 @@ def read_bearer() -> str:
     if sys.platform != "win32":
         raise CredentialError("La sincronización requiere el Administrador de credenciales de Windows.")
 
-    advapi = ctypes.WinDLL("Advapi32.dll")
+    advapi = ctypes.WinDLL("Advapi32.dll", use_last_error=True)
     read = advapi.CredReadW
     read.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(Credential)))
     read.restype = wintypes.BOOL
@@ -44,7 +47,10 @@ def read_bearer() -> str:
     free.restype = None
     credential = ctypes.POINTER(Credential)()
     if not read(CREDENTIAL_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(credential)):
-        raise CredentialError("No se pudo leer la credencial del puesto en Windows.")
+        if ctypes.get_last_error() != ERROR_NOT_FOUND or not read(
+            LEGACY_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(credential),
+        ):
+            raise CredentialError("No se pudo leer la credencial del puesto en Windows.")
     try:
         record = credential.contents
         raw = ctypes.string_at(record.CredentialBlob, record.CredentialBlobSize)

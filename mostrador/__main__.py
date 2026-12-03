@@ -5,6 +5,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
+from mostrador.branding import APP_NAME, profile_directory
 from mostrador.catalog import Catalog, CatalogError
 from mostrador.install_update import close_handle, hold_installation, installation_root, open_startup_event, signal_startup
 from mostrador.ui import CounterWindow
@@ -37,18 +38,18 @@ def run(installation, startup, recovered: bool) -> int:
         except OSError:
             if startup is None:
                 messagebox.showinfo(
-                    "Mostrador Local", "Ya hay una instancia de Mostrador abierta o una actualización en curso.",
+                    APP_NAME, "Ya hay una instancia de Mostral abierta o una actualización en curso.",
                     parent=root,
                 )
             root.destroy()
             return 1
     local_root = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     try:
-        catalog = Catalog(local_root / "Mostrador Local" / "datos" / "catalogo.sqlite3")
+        catalog = Catalog(profile_directory(local_root) / "datos" / "catalogo.sqlite3")
         CounterWindow(root, catalog, installation=installation)
     except (OSError, sqlite3.Error, CatalogError) as exc:
         if startup is None:
-            messagebox.showerror("Mostrador Local", f"No se pudo abrir el catálogo local.\n\n{exc}", parent=root)
+            messagebox.showerror(APP_NAME, f"No se pudo abrir el catálogo local.\n\n{exc}", parent=root)
         root.destroy()
         return 1
     if startup is None:
@@ -65,7 +66,7 @@ def run(installation, startup, recovered: bool) -> int:
         root.after(0, ready)
     if installation is not None and recovered:
         root.after_idle(lambda: messagebox.showwarning(
-            "Actualización de Mostrador Local",
+            f"Actualización de {APP_NAME}",
             "La actualización no se completó. Se reabrió la versión anterior.\n\n"
             f"Registro: {installation / 'actualizacion.log'}", parent=root,
         ))

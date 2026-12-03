@@ -46,7 +46,7 @@ def _tls_context(ca_path: Path) -> ssl.SSLContext:
     except (OSError, ValueError):
         raise SyncError(f"No se pudo cargar {CA_FILENAME}.") from None
     if hashlib.sha256(der).hexdigest() != CA_SHA256:
-        raise SyncError("La CA de Mostrador no coincide con la huella configurada.")
+        raise SyncError("La CA de Mostral no coincide con la huella configurada.")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cadata=der)
     return context
@@ -93,7 +93,7 @@ def _download(ca_path: Path, etag: str | None, destination: Path) -> str | None:
                 raise SyncError("Se agotó el tiempo para descargar el catálogo.")
             return revision
         except ssl.SSLError:
-            raise SyncError("Falló la verificación TLS de Mostrador.") from None
+            raise SyncError("Falló la verificación TLS de Mostral.") from None
         except (OSError, http.client.HTTPException):
             raise SyncError("No se pudo completar la descarga del catálogo.") from None
 
@@ -152,7 +152,7 @@ def sync_catalog(catalog: Catalog, ca_path: Path) -> SyncResult:
         if current is not None and current.profile != PROFILE:
             return SyncResult.OTHER_PROFILE
         etag = f'W/"{current.revision}"' if current is not None else None
-        with tempfile.TemporaryDirectory(prefix="mostrador-catalogo-", ignore_cleanup_errors=True) as directory:
+        with tempfile.TemporaryDirectory(prefix="mostral-catalogo-", ignore_cleanup_errors=True) as directory:
             path = Path(directory) / "catalogo.json"
             revision = _download(ca_path, etag, path)
             if revision is None:

@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from mostrador.branding import APP_NAME
 from mostrador.catalog import SALE_UNITS, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
 from mostrador.install_update import launch_update
@@ -47,7 +48,12 @@ class CounterWindow:
         self.sync_job = None
         self.sync_poll = None
         self.ca_path = catalog.path.parent / CA_FILENAME
-        root.title("Mostrador Local")
+        root.title(APP_NAME)
+        if root.tk.call("tk", "windowingsystem") == "win32":
+            root.iconbitmap(default=str(Path(__file__).with_name("icono.ico")))
+        with Image.open(Path(__file__).with_name("logo.png")) as logo:
+            logo.thumbnail((184, 39), Image.Resampling.LANCZOS)
+            self.brand_image = ImageTk.PhotoImage(logo, master=root)
         root.minsize(680, 410)
         width = min(1000, root.winfo_screenwidth() - 40)
         height = min(655, root.winfo_screenheight() - 90)
@@ -57,15 +63,13 @@ class CounterWindow:
         style.configure("Treeview", rowheight=32, font=("Segoe UI", 11))
         style.configure("Catalog.Treeview", rowheight=THUMBNAIL_SIZE + 12)
         style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
-        style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"), foreground="#203d34")
-        style.configure("Product.TLabel", font=("Segoe UI", 14, "bold"), foreground="#203d34")
-        style.configure("Price.TLabel", font=("Segoe UI", 16, "bold"), foreground="#203d34")
+        style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"), foreground="#153342")
 
         frame = ttk.Frame(root, padding=(20, 14))
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(3, weight=1)
-        ttk.Label(frame, text="Mostrador Local", style="Title.TLabel").grid(row=0, sticky="w")
+        ttk.Label(frame, text=APP_NAME, image=self.brand_image).grid(row=0, sticky="w")
 
         actions = ttk.Frame(frame)
         actions.grid(row=0, sticky="e")
@@ -111,7 +115,6 @@ class CounterWindow:
             self.tree.column(key, width=width, minwidth=110 if stretch else 45, stretch=stretch, anchor=anchor)
         self.tree.grid(row=0, column=0, sticky="nsew")
         self.tree.tag_configure("inactive", foreground="#6b6259")
-        self.tree.bind("<<TreeviewSelect>>", self.show_product)
         self.tree.bind("<Button-1>", self.click_result)
         self.tree.bind("<space>", self.toggle_selected_label)
         self.tree.bind("<Configure>", self.queue_photos)
@@ -120,23 +123,11 @@ class CounterWindow:
         self.scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=self.results_scrolled)
 
-        detail = ttk.Frame(frame, padding=(0, 8, 0, 6))
-        detail.grid(row=4, sticky="ew")
-        detail.columnconfigure(0, weight=1)
-        self.product_label = ttk.Label(detail, style="Product.TLabel", wraplength=405)
-        self.product_label.grid(row=0, column=0, sticky="w")
-        self.details_label = ttk.Label(detail, wraplength=520)
-        self.details_label.grid(row=1, column=0, columnspan=2, sticky="w")
-        self.identifiers_label = ttk.Label(detail, wraplength=520)
-        self.identifiers_label.grid(row=2, column=0, columnspan=2, sticky="w")
-        self.price_label = ttk.Label(detail, style="Price.TLabel")
-        self.price_label.grid(row=0, column=1, padx=(8, 0), sticky="e")
-
-        ttk.Separator(frame).grid(row=5, sticky="ew")
+        ttk.Separator(frame).grid(row=4, sticky="ew", pady=(8, 0))
         self.status = ttk.Label(frame, padding=(0, 6, 0, 0))
-        self.status.grid(row=6, sticky="w")
+        self.status.grid(row=5, sticky="w")
         sync_area = ttk.Frame(frame)
-        sync_area.grid(row=7, sticky="ew")
+        sync_area.grid(row=6, sticky="ew")
         self.sync_status = ttk.Label(sync_area, wraplength=425)
         self.sync_status.pack(side="left")
         self.transition_button = ttk.Button(
@@ -145,7 +136,7 @@ class CounterWindow:
         install = None
         if installation and version:
             install = lambda release: self.install_update(installation, update_directory, release, version)
-        UpdatePanel(frame, update_directory, version, install=install).grid(row=8, sticky="ew")
+        UpdatePanel(frame, update_directory, version, install=install).grid(row=7, sticky="ew")
         self.revision = catalog.revision()
 
         self.query.trace_add("write", self.refresh)
@@ -158,11 +149,11 @@ class CounterWindow:
         root.bind("<Destroy>", self.stop_scheduling, add="+")
 
     def install_update(self, installation, directory, release, version):
-        title = "Actualizar Mostrador Local"
+        title = f"Actualizar {APP_NAME}"
         if not messagebox.askokcancel(
             title,
             f"Se instalará la versión {release.version}. Guardá los cambios pendientes de etiquetas.\n\n"
-            "Se verificará un respaldo del catálogo y Mostrador se cerrará y volverá a abrir.",
+            "Se verificará un respaldo del catálogo y Mostral se cerrará y volverá a abrir.",
             parent=self.root,
         ):
             return
@@ -200,7 +191,6 @@ class CounterWindow:
         self.tree.yview_moveto(scroll)
         self.queue_photos()
         self.update_mark_buttons()
-        self.show_product()
         if self.revision:
             date = datetime.fromisoformat(self.revision.generated_at).astimezone()
             catalog_name = "Muestra de prueba" if self.revision.profile == "aura-muestra" else "Catálogo"
@@ -247,34 +237,11 @@ class CounterWindow:
         tile.paste(image, ((THUMBNAIL_SIZE - image.width) // 2, (THUMBNAIL_SIZE - image.height) // 2))
         return ImageTk.PhotoImage(tile, master=self.root)
 
-    def show_product(self, _event=None):
-        selection = self.tree.selection()
-        row = self.results.get(selection[0]) if selection else None
-        if row is None:
-            self.product_label.configure(text="Sin resultados" if self.query.get().strip() else "")
-            self.details_label.configure(text="")
-            self.identifiers_label.configure(text="")
-            self.price_label.configure(text="")
-            return
-        self.product_label.configure(text=row["name"])
-        presentation = " ".join(row["presentation"].split())
-        self.details_label.configure(text=presentation[:210] + ("…" if len(presentation) > 210 else ""))
-        identifiers = [f"PLU {row['plu']}" if row["plu"] else "Sin PLU"]
-        if row["barcode"]:
-            identifiers.append(f"Código {row['barcode']}")
-        if not row["active"]:
-            identifiers.append("Inactivo")
-        self.identifiers_label.configure(text=" · ".join(identifiers))
-        price = format_price(row["price_ars"])
-        price_text = f"{price} / {SALE_UNITS[row['sale_unit']]}" if row["price_ars"] is not None else price
-        self.price_label.configure(text=price_text)
-
-    def open_labels(self, preferred=None):
+    def open_labels(self):
         if self.labels is None or not self.labels.winfo_exists():
             self.labels = LabelWindow(self.root, self.catalog, print_connection=self.label_connection,
                                       on_queue_changed=self.refresh_checks)
-        if preferred is not None:
-            self.labels.refresh(preferred)
+        self.labels.deiconify()
         self.labels.lift()
 
     def checkbox_value(self, row):
@@ -338,7 +305,7 @@ class CounterWindow:
         else:
             self.refresh_checks()
             if self.labels is not None and self.labels.winfo_exists():
-                self.labels.refresh(keep_quantity=True)
+                self.labels.refresh()
 
     def refresh_checks(self):
         marked = self.catalog.selected_label_ids()
@@ -357,7 +324,7 @@ class CounterWindow:
 
     def import_catalog(self):
         selected = filedialog.askopenfilename(
-            parent=self.root, title="Elegir catálogo de Mostrador Local",
+            parent=self.root, title=f"Elegir catálogo de {APP_NAME}",
             filetypes=[("Catálogo JSON", "*.json"), ("Todos los archivos", "*.*")],
         )
         if not selected:
@@ -380,7 +347,7 @@ class CounterWindow:
             self.revision = revision
             self.refresh(keep_selection=background)
             if self.labels is not None and self.labels.winfo_exists():
-                self.labels.refresh(keep_quantity=background)
+                self.labels.refresh()
 
     def scheduled_sync(self):
         if self.revision and self.revision.profile != PROFILE:
@@ -416,7 +383,7 @@ class CounterWindow:
             else:
                 result.put((outcome, None))
 
-        Thread(target=run, name="mostrador-sync", daemon=True).start()
+        Thread(target=run, name="mostral-sync", daemon=True).start()
         self.sync_poll = self.root.after(100, self.poll_sync, backup_path)
 
     def poll_sync(self, backup_path):
@@ -438,15 +405,15 @@ class CounterWindow:
                 "Cambio de perfil",
                 f"Respaldo verificado\n{backup_path}\n\n"
                 f"Base aura-local preparada\n{outcome}\n\n"
-                "Cerrá todas las ventanas de Mostrador. Renombrá el catálogo vigente para archivarlo "
+                "Cerrá todas las ventanas de Mostral. Renombrá el catálogo vigente para archivarlo "
                 "y activá el archivo preparado como catalogo.sqlite3 en la misma carpeta. "
-                "Volvé a abrir Mostrador y probá la búsqueda y las fotos.",
+                "Volvé a abrir Mostral y probá la búsqueda y las fotos.",
                 parent=self.root,
             )
         elif outcome is SyncResult.OTHER_PROFILE:
             self.sync_status.configure(text="Sincronización disponible para el perfil aura-local.")
         elif outcome is SyncResult.BUSY:
-            self.sync_status.configure(text="Otro Mostrador está sincronizando.")
+            self.sync_status.configure(text="Otra instancia de Mostral está sincronizando.")
         else:
             self.catalog_changed(background=True)
             self.sync_status.configure(text="Catálogo sincronizado.")
@@ -456,7 +423,7 @@ class CounterWindow:
             "Preparar cambio de perfil",
             "Se verificará un respaldo del catálogo de prueba y su cola. "
             "La nueva base aura-local empezará con su propia cola. "
-            "Podrás activarla después de cerrar Mostrador.",
+            "Podrás activarla después de cerrar Mostral.",
             parent=self.root,
         )
         if confirmed:
@@ -467,7 +434,7 @@ class CounterWindow:
     def choose_backup(self):
         return filedialog.asksaveasfilename(
             parent=self.root, title="Guardar respaldo del catálogo", defaultextension=".sqlite3",
-            initialfile=f"mostrador-{datetime.now():%Y%m%d-%H%M%S}.sqlite3",
+            initialfile=f"mostral-{datetime.now():%Y%m%d-%H%M%S}.sqlite3",
             filetypes=[("Base de SQLite", "*.sqlite3")],
         )
 

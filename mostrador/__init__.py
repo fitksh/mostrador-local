@@ -1,1 +1,1 @@
-"""Buscador de catálogo para el mostrador de Dulce y Salado."""
+"""Mostral, catálogo y etiquetas de góndola de Dulce y Salado."""

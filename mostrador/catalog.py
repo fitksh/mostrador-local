@@ -90,7 +90,7 @@ class Catalog:
                     COMMIT;
                 """)
             elif version != DATABASE_VERSION:
-                raise CatalogError("La base se abrió con una versión más nueva de Mostrador Local.")
+                raise CatalogError("La base se abrió con una versión más nueva de Mostral.")
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -201,7 +201,14 @@ class Catalog:
         if type(copies) is not int or not 0 <= copies <= 999:
             raise CatalogError("Ingresá una cantidad entre 0 y 999.")
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE label_queue SET copies = ? WHERE product_id = ?", (copies, product_id))
+            updated = db.execute("UPDATE label_queue SET copies = ? WHERE product_id = ?", (copies, product_id))
+            if copies and not updated.rowcount:
+                added = db.execute("""
+                    INSERT INTO label_queue (product_id, reason, copies)
+                    SELECT id, 'Manual', ? FROM product WHERE id = ? AND active = 1 AND price_ars IS NOT NULL
+                """, (copies, product_id))
+                if not added.rowcount:
+                    raise CatalogError("El producto debe estar activo y tener precio para agregarlo al lote.")
 
     def search(self, query: str):
         words = normalize(query).split()

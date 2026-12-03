@@ -3,10 +3,18 @@ Unicode true
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
-Name "Mostrador Local"
+!define PRODUCT "Mostral"
+!define APP_EXE "Mostral.exe"
+!define LEGACY_PRODUCT "Mostrador Local"
+!define LEGACY_EXE "MostradorLocal.exe"
+!define PRODUCT_KEY "Software\${PRODUCT}"
+!define LEGACY_KEY "Software\${LEGACY_PRODUCT}"
+!define UNINSTALL_BASE "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+
+Name "${PRODUCT}"
 OutFile "${OUTPUT_EXE}"
-InstallDir "$LOCALAPPDATA\Programs\Mostrador Local"
-InstallDirRegKey HKCU "Software\Mostrador Local" "InstallDir"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
+InstallDirRegKey HKCU "${PRODUCT_KEY}" "InstallDir"
 RequestExecutionLevel user
 CRCCheck force
 
@@ -19,14 +27,17 @@ Var UpdateResult
 Var CatalogPath
 Var CatalogCopy
 Var ReadyEvent
+Var PreviousExe
 
+!define MUI_ICON "${APP_ICON}"
+!define MUI_UNICON "${APP_ICON}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Spanish"
 
-Section "Mostrador Local"
+Section "${PRODUCT}"
     SetShellVarContext current
     ${If} $UpdateMode == 1
         Call ApplyUpdate
@@ -35,22 +46,22 @@ Section "Mostrador Local"
     SetOutPath "$INSTDIR"
     Call LockInstaller
     ${If} $InstallerLock == -1
-        MessageBox MB_OK|MB_ICONSTOP "Ya hay una instalación de Mostrador en curso." /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "Ya hay una instalación de ${PRODUCT} en curso." /SD IDOK
         Abort
     ${EndIf}
     Call LockApp
     ${If} $AppLock == -1
-        MessageBox MB_OK|MB_ICONSTOP "Cerrá Mostrador antes de instalar." /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "Cerrá la aplicación antes de instalar ${PRODUCT}." /SD IDOK
         Abort
     ${EndIf}
     SetOutPath "$INSTDIR\app"
+    ClearErrors
     Call ExtractApp
-    WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\Mostrador Local.lnk" "$INSTDIR\app\MostradorLocal.exe"
-    WriteRegStr HKCU "Software\Mostrador Local" "InstallDir" "$INSTDIR"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mostrador Local" "DisplayName" "Mostrador Local"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mostrador Local" "DisplayVersion" "${APP_VERSION}"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mostrador Local" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+    ${If} ${Errors}
+        SetErrorLevel 2
+        Abort
+    ${EndIf}
+    Call RegisterMostral
 finish:
 SectionEnd
 
@@ -61,7 +72,40 @@ Function .onInit
         StrCpy $UpdateMode 1
         SetSilent silent
         ${GetOptionsS} $0 "/HANDOFF=" $HandoffEvent
+    ${ElseIf} $INSTDIR == "$LOCALAPPDATA\Programs\${PRODUCT}"
+        ; Reuse a registered legacy install while respecting a custom directory.
+        ReadRegStr $0 HKCU "${PRODUCT_KEY}" "InstallDir"
+        ${If} $0 == ""
+            ReadRegStr $0 HKCU "${LEGACY_KEY}" "InstallDir"
+            ${If} $0 != ""
+                StrCpy $INSTDIR $0
+            ${EndIf}
+        ${EndIf}
     ${EndIf}
+FunctionEnd
+
+Function RegisterMostral
+    SetOutPath "$INSTDIR\app"
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\app\${APP_EXE}" "" "$INSTDIR\app\${APP_EXE}" 0
+    WriteRegStr HKCU "${PRODUCT_KEY}" "InstallDir" "$INSTDIR"
+    WriteRegStr HKCU "${UNINSTALL_BASE}\${PRODUCT}" "DisplayName" "${PRODUCT}"
+    WriteRegStr HKCU "${UNINSTALL_BASE}\${PRODUCT}" "DisplayVersion" "${APP_VERSION}"
+    WriteRegStr HKCU "${UNINSTALL_BASE}\${PRODUCT}" "DisplayIcon" "$INSTDIR\app\${APP_EXE}"
+    WriteRegStr HKCU "${UNINSTALL_BASE}\${PRODUCT}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+    ReadRegStr $0 HKCU "${LEGACY_KEY}" "InstallDir"
+    ${If} $0 == $INSTDIR
+        Delete "$SMPROGRAMS\${LEGACY_PRODUCT}.lnk"
+        DeleteRegKey HKCU "${LEGACY_KEY}"
+        DeleteRegKey HKCU "${UNINSTALL_BASE}\${LEGACY_PRODUCT}"
+    ${EndIf}
+
+    ; Keep existing pinned or custom shortcuts working, with the new executable.
+    IfFileExists "$INSTDIR\app\${LEGACY_EXE}" alias
+    IfFileExists "$INSTDIR\app-anterior\${LEGACY_EXE}" alias done
+alias:
+    System::Call 'kernel32::CopyFileW(w "$INSTDIR\app\${APP_EXE}", w "$INSTDIR\app\${LEGACY_EXE}", i 0) i.r0'
+done:
 FunctionEnd
 
 Function LockInstaller
@@ -109,14 +153,21 @@ wait_for_app:
         StrCpy $UpdateResult "No se pudo obtener acceso exclusivo a la instalación."
         Goto failure
     ${EndIf}
-    IfFileExists "$INSTDIR\app\MostradorLocal.exe" 0 invalid
+    StrCpy $PreviousExe "${APP_EXE}"
+    ${IfNot} ${FileExists} "$INSTDIR\app\$PreviousExe"
+        StrCpy $PreviousExe "${LEGACY_EXE}"
+    ${EndIf}
+    IfFileExists "$INSTDIR\app\$PreviousExe" 0 invalid
 
     ; Capture the closed SQLite file before the new program can migrate it.
     ReadEnvStr $0 "LOCALAPPDATA"
     ${If} $0 == ""
         StrCpy $0 "$PROFILE"
     ${EndIf}
-    StrCpy $1 "$0\Mostrador Local\datos"
+    StrCpy $1 "$0\${PRODUCT}\datos"
+    ${If} ${FileExists} "$0\${LEGACY_PRODUCT}\datos\catalogo.sqlite3"
+        StrCpy $1 "$0\${LEGACY_PRODUCT}\datos"
+    ${EndIf}
     StrCpy $CatalogPath "$1\catalogo.sqlite3"
     StrCpy $UpdateResult "No se pudo preparar la copia del catálogo para la recuperación."
     IfFileExists "$CatalogPath-journal" recovery
@@ -142,7 +193,7 @@ wait_for_app:
     StrCpy $UpdateResult "No se pudieron extraer los archivos de la nueva versión."
     Call ExtractApp
     IfErrors recovery
-    IfFileExists "$PendingApp\MostradorLocal.exe" 0 recovery
+    IfFileExists "$PendingApp\${APP_EXE}" 0 recovery
     SetOutPath "$INSTDIR"
 
     StrCpy $UpdateResult "No se pudo reemplazar la carpeta del programa."
@@ -174,9 +225,11 @@ swap:
 
     Delete "$CatalogCopy"
     StrCpy $CatalogCopy ""
-    ReadRegStr $0 HKCU "Software\Mostrador Local" "InstallDir"
+    ReadRegStr $0 HKCU "${PRODUCT_KEY}" "InstallDir"
+    ReadRegStr $1 HKCU "${LEGACY_KEY}" "InstallDir"
     ${If} $0 == $INSTDIR
-        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mostrador Local" "DisplayVersion" "${APP_VERSION}"
+    ${OrIf} $1 == $INSTDIR
+        Call RegisterMostral
     ${EndIf}
     StrCpy $UpdateResult "Se instaló la nueva versión y el buscador abrió el catálogo."
     Goto write_result
@@ -198,7 +251,7 @@ recovery:
     Call WriteUpdateLog
     System::Call 'kernel32::CloseHandle(p $InstallerLock)'
     ClearErrors
-    Exec '"$INSTDIR\app\MostradorLocal.exe" --actualizacion-fallida'
+    Exec '"$INSTDIR\app\$PreviousExe" --actualizacion-fallida'
     IfErrors restart_failed
     SetErrorLevel 2
     Abort
@@ -232,7 +285,7 @@ Function VerifyStartup
     System::Call '*$1(i 68)'
     System::Alloc 16
     Pop $2
-    System::Call 'kernel32::CreateProcessW(w "$INSTDIR\app\MostradorLocal.exe", w `"$INSTDIR\app\MostradorLocal.exe" --verificar-arranque $HandoffEvent-lista`, p 0, p 0, i 0, i 0, p 0, w "$INSTDIR", p r1, p r2) i.r0'
+    System::Call 'kernel32::CreateProcessW(w "$INSTDIR\app\${APP_EXE}", w `"$INSTDIR\app\${APP_EXE}" --verificar-arranque $HandoffEvent-lista`, p 0, p 0, i 0, i 0, p 0, w "$INSTDIR", p r1, p r2) i.r0'
     System::Free $1
     ${If} $0 != 0
         System::Call '*$2(p.r3, p.r4)'
@@ -296,12 +349,12 @@ FunctionEnd
 
 Section "Uninstall"
     SetShellVarContext current
-    Delete "$SMPROGRAMS\Mostrador Local.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT}.lnk"
     RMDir /r "$INSTDIR\app"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$INSTDIR\instalacion.lock"
     Delete "$INSTDIR\actualizar.lock"
     RMDir "$INSTDIR"
-    DeleteRegKey HKCU "Software\Mostrador Local"
-    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mostrador Local"
+    DeleteRegKey HKCU "${PRODUCT_KEY}"
+    DeleteRegKey HKCU "${UNINSTALL_BASE}\${PRODUCT}"
 SectionEnd

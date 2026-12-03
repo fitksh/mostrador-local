@@ -20,6 +20,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from mostrador.branding import APP_NAME
 
 CONFIG_NAME = "canal.json"
 CA_NAME = "canal-ca.crt"
@@ -31,6 +32,7 @@ INDEX_LIMIT = 32 * 1024
 INSTALLER_LIMIT = 128 * 1024 * 1024
 INSTALL_MODE = "mostrador-nsis-v1"
 BLOCK_SIZE = 256 * 1024
+# El prefijo de firma es parte del protocolo de los clientes ya instalados.
 SIGNATURE_CONTEXT = b"Mostrador Local Windows update v1\x00"
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 
@@ -93,7 +95,7 @@ class Release:
         manifest = json_object(data)
         version = manifest.get("version")
         version_key(version)
-        filename = f"MostradorLocal-{version}-windows-x64.exe"
+        filenames = (f"{APP_NAME}-{version}-windows-x64.exe", f"MostradorLocal-{version}-windows-x64.exe")
         asset = manifest.get("installer")
         notes = manifest.get("notes", "")
         commit = manifest.get("commit")
@@ -105,7 +107,7 @@ class Release:
             or not isinstance(commit, str)
             or not re.fullmatch("[a-f0-9]{40}", commit)
             or not isinstance(asset, dict)
-            or asset.get("filename") != filename
+            or asset.get("filename") not in filenames
             or type(asset.get("size")) is not int
             or not 0 < asset["size"] <= INSTALLER_LIMIT
             or not isinstance(asset.get("sha256"), str)
@@ -115,7 +117,7 @@ class Release:
         ):
             raise UpdateError("El manifiesto tiene datos incompatibles o incompletos.")
         mode = manifest.get("install_mode")
-        return cls(version, filename, asset["size"], asset["sha256"], notes, mode if mode == INSTALL_MODE else None)
+        return cls(version, asset["filename"], asset["size"], asset["sha256"], notes, mode if mode == INSTALL_MODE else None)
 
     def matches(self, path: Path) -> bool:
         try:

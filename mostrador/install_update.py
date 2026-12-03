@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from uuid import uuid4
 
+from mostrador.branding import APP_EXE, LEGACY_EXE
 from mostrador.catalog import Catalog, CatalogError
 from mostrador.updates import INSTALL_MODE, Release, UpdateError, version_key
 
@@ -26,7 +27,7 @@ def installation_root() -> Path | None:
         return None
     executable = Path(sys.executable).resolve()
     root = executable.parent.parent
-    if executable.name == "MostradorLocal.exe" and executable.parent.name == "app" and (root / "Uninstall.exe").is_file():
+    if executable.name in (APP_EXE, LEGACY_EXE) and executable.parent.name == "app" and (root / "Uninstall.exe").is_file():
         return root
     return None
 
@@ -85,7 +86,7 @@ def handoff(root: Path, installer: Path) -> None:
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel.WaitForSingleObject.restype = wintypes.DWORD
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    name = f"Local\\Mostrador-actualizacion-{uuid4().hex}"
+    name = f"Local\\Mostral-actualizacion-{uuid4().hex}"
     event = kernel.CreateEventW(None, True, False, name)
     if not event:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -103,7 +104,7 @@ def handoff(root: Path, installer: Path) -> None:
             if bundle:
                 kernel.SetDllDirectoryW(bundle)
         if kernel.WaitForSingleObject(event, 5000) != 0:
-            raise UpdateError("El instalador no confirmó el inicio. Mostrador sigue abierto.")
+            raise UpdateError("El instalador no confirmó el inicio. Mostral sigue abierto.")
     finally:
         kernel.CloseHandle(event)
 
@@ -112,7 +113,7 @@ def launch_update(root: Path, catalog: Catalog, directory: Path, release: Releas
     import msvcrt
 
     if release.install_mode != INSTALL_MODE or version_key(release.version) <= version_key(version):
-        raise UpdateError("El paquete no admite la instalación desde Mostrador.")
+        raise UpdateError("El paquete no admite la instalación desde Mostral.")
     path = directory / "preparadas" / release.sha256 / release.filename
     # Read sharing prevents writes or replacement until Windows opens the verified file.
     try:

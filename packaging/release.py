@@ -39,7 +39,7 @@ def build_release(tag: str, makensis: Path) -> Path:
         raise ValueError("Usá un checkout limpio para compilar el lanzamiento.")
 
     version = tag[1:]
-    filename = f"MostradorLocal-{version}-windows-x64.exe"
+    filename = f"Mostral-{version}-windows-x64.exe"
     output = ROOT / "dist" / "releases" / tag
     if output.exists():
         raise FileExistsError(f"Ya existe {output}.")
@@ -71,12 +71,15 @@ def build_release(tag: str, makensis: Path) -> Path:
             ],
             cwd=source, env=env, check=True,
         )
-        runtime = source / "dist" / "MostradorLocal" / "_internal"
+        runtime = source / "dist" / "Mostral" / "_internal"
         if not (runtime / "_tcl_data" / "init.tcl").is_file() or not (runtime / "_tk_data" / "tk.tcl").is_file():
             raise ValueError("El ejecutable se generó sin Tcl/Tk. Revisá la instalación de Python.")
         bundled_version = runtime / "mostrador" / "app-version.txt"
         if not bundled_version.is_file() or bundled_version.read_text(encoding="ascii").strip() != version:
             raise ValueError("La versión incluida en el ejecutable no coincide con la etiqueta.")
+        for asset in ("logo.png", "icono.ico"):
+            if (runtime / "mostrador" / asset).read_bytes() != (source / "mostrador" / asset).read_bytes():
+                raise ValueError(f"El recurso {asset} incluido no coincide con la etiqueta.")
         installer = source / "dist" / filename
         with installer.open("rb") as binary:
             sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
