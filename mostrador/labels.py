@@ -240,4 +240,8 @@ class LabelWindow(tk.Toplevel):
             self.print_status.configure(text="No se completó el envío del lote.")
             messagebox.showerror("Imprimir etiquetas", error, parent=self)
         else:
-            self.print_status.configure(text=f"{receipt.copies} etiquetas enviadas a {receipt.printer} · trabajo {receipt.job_id}.")
+            if receipt.copies == 1:
+                jobs = f"trabajo {receipt.job_ids[0]}"
+            else:
+                jobs = f"primer trabajo {receipt.job_ids[0]}, último {receipt.job_ids[-1]}"
+            self.print_status.configure(text=f"{receipt.copies} etiquetas enviadas a {receipt.printer} · {jobs}.")

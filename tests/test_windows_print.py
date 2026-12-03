@@ -29,17 +29,18 @@ class WindowsPrintTest(unittest.TestCase):
         self.assertEqual((name, port, dimensions), ("NIIMBOT B3S_P", "USB001", (70, 40)))
         self.assertEqual([(image.size, copies) for image, copies in images], [((559, 320), 1), ((559, 320), 2)])
 
-    def test_each_copy_is_one_gdi_page_and_reports_the_job(self):
+    def test_each_copy_is_one_job_and_waits_before_the_next(self):
         driver = self.fake_driver()
         pages = [(Image.new("1", (559, 320), 0), 1), (Image.new("1", (559, 320), 1), 2)]
-        self.assertEqual(driver.send_pages(1, "NIIMBOT B3S_P", pages, 559, 320), PrintReceipt("NIIMBOT B3S_P", 42, 3))
-        self.assertEqual(driver.start_doc.call_count, 1)
+        self.assertEqual(driver.send_pages(1, 2, "NIIMBOT B3S_P", pages, 559, 320), PrintReceipt("NIIMBOT B3S_P", (42, 43, 44)))
+        self.assertEqual(driver.start_doc.call_count, 3)
         self.assertEqual(driver.start_page.call_count, 3)
         self.assertEqual(driver.end_page.call_count, 3)
         buffers = [call.args[9] for call in driver.draw.call_args_list]
         self.assertNotEqual(buffers[0], buffers[1])
         self.assertEqual(buffers[1], buffers[2])
-        driver.end_doc.assert_called_once_with(1)
+        self.assertEqual(driver.end_doc.call_count, 3)
+        self.assertEqual([call.args for call in driver.wait_for_job.call_args_list], [(2, 42), (2, 43), (2, 44)])
         driver.abort_doc.assert_not_called()
 
     def test_error_after_the_job_starts_aborts_without_retry(self):
@@ -47,11 +48,19 @@ class WindowsPrintTest(unittest.TestCase):
         driver.draw.side_effect = [320, 0]
         pages = [(Image.new("1", (559, 320), 0), 3)]
         with patch("mostrador.windows_print._windows_error", side_effect=LabelPrintError):
-            with self.assertRaisesRegex(LabelPrintError, "Trabajo 42.*Revisá el papel"):
-                driver.send_pages(1, "NIIMBOT B3S_P", pages, 559, 320)
+            with self.assertRaisesRegex(LabelPrintError, "1 de 3 etiquetas.*Trabajo 43.*Revisá el papel"):
+                driver.send_pages(1, 2, "NIIMBOT B3S_P", pages, 559, 320)
         driver.abort_doc.assert_called_once_with(1)
-        driver.end_doc.assert_not_called()
+        driver.end_doc.assert_called_once_with(1)
         self.assertEqual(driver.start_page.call_count, 2)
+
+    def test_stalled_job_stops_before_spooling_remaining_copies(self):
+        driver = self.fake_driver()
+        driver.wait_for_job.side_effect = LabelPrintError("El trabajo 42 sigue pendiente en Windows.")
+        with self.assertRaisesRegex(LabelPrintError, "1 de 3 etiquetas.*trabajo 42"):
+            driver.send_pages(1, 2, "NIIMBOT B3S_P", [(Image.new("1", (559, 320)), 3)], 559, 320)
+        driver.start_doc.assert_called_once()
+        driver.abort_doc.assert_not_called()
 
     def test_wrong_physical_size_refuses_to_start_a_job(self):
         driver = self.fake_driver()
@@ -67,10 +76,11 @@ class WindowsPrintTest(unittest.TestCase):
     @staticmethod
     def fake_driver():
         driver = _WindowsPrinter.__new__(_WindowsPrinter)
-        driver.start_doc = Mock(return_value=42)
+        driver.start_doc = Mock(side_effect=(42, 43, 44))
         driver.start_page = Mock(return_value=1)
         driver.draw = Mock(return_value=320)
         driver.end_page = Mock(return_value=1)
         driver.end_doc = Mock(return_value=1)
         driver.abort_doc = Mock(return_value=1)
+        driver.wait_for_job = Mock()
         return driver

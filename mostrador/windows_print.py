@@ -3,9 +3,11 @@
 import ctypes as ct
 import os
 import re
+from contextlib import contextmanager
 from ctypes import wintypes as win
 from dataclasses import dataclass
 from threading import Lock
+from time import monotonic, sleep
 
 from mostrador.label_art import DPI, iter_label_images
 
@@ -17,8 +19,11 @@ class LabelPrintError(RuntimeError):
 @dataclass(frozen=True)
 class PrintReceipt:
     printer: str
-    job_id: int
-    copies: int
+    job_ids: tuple[int, ...]
+
+    @property
+    def copies(self):
+        return len(self.job_ids)
 
 
 class _PrinterInfo(ct.Structure):
@@ -30,6 +35,15 @@ class _PrinterInfo(ct.Structure):
         ("security", ct.c_void_p), ("attributes", win.DWORD), ("priority", win.DWORD),
         ("default_priority", win.DWORD), ("start_time", win.DWORD), ("until_time", win.DWORD),
         ("status", win.DWORD), ("jobs", win.DWORD), ("ppm", win.DWORD),
+    ]
+
+
+class _JobInfo(ct.Structure):
+    # Prefijo de JOB_INFO_1W hasta Status.
+    _fields_ = [
+        ("id", win.DWORD), ("printer", win.LPWSTR), ("machine", win.LPWSTR),
+        ("user", win.LPWSTR), ("document", win.LPWSTR), ("datatype", win.LPWSTR),
+        ("status_text", win.LPWSTR), ("status", win.DWORD),
     ]
 
 
@@ -65,6 +79,10 @@ class _BitmapInfo(ct.Structure):
 _PRINTER_ENUM_LOCAL = 2
 _PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x400
 _ATTENTION_STATUS = 0x2 | 0x8 | 0x10 | 0x40 | 0x80 | 0x1000 | 0x100000 | 0x400000
+_JOB_NEEDS_ATTENTION = 0x1 | 0x2 | 0x4 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
+_JOB_SENT = 0x80 | 0x1000  # JOB_STATUS_PRINTED / JOB_STATUS_COMPLETE.
+_JOB_NOT_FOUND = (87, 1168)  # Windows puede liberar el trabajo al terminar el envío.
+_SPOOL_TIMEOUT_SECONDS = 30
 _DM_IN_BUFFER = 8
 _DM_OUT_BUFFER = 2
 _DM_ORIENTATION = 0x1
@@ -104,6 +122,8 @@ class _WindowsPrinter:
                                   win.DWORD, pointer, win.DWORD, dword_pointer, dword_pointer)
         self.open_printer = _api(spool, "OpenPrinterW", win.BOOL, win.LPWSTR, ct.POINTER(win.HANDLE), pointer)
         self.close_printer = _api(spool, "ClosePrinter", win.BOOL, win.HANDLE)
+        self.get_job = _api(spool, "GetJobW", win.BOOL, win.HANDLE, win.DWORD, win.DWORD,
+                            pointer, win.DWORD, dword_pointer)
         self.document_properties = _api(spool, "DocumentPropertiesW", win.LONG, win.HWND,
                                         win.HANDLE, win.LPWSTR, pointer, pointer, win.DWORD)
         self.create_dc = _api(gdi, "CreateDCW", win.HDC, win.LPCWSTR, win.LPCWSTR, win.LPCWSTR, pointer)
@@ -140,11 +160,18 @@ class _WindowsPrinter:
             raise LabelPrintError(f"Windows indica que {printer.name} requiere atención. Revisá el cable y el rollo.")
         return printer.name, printer.port
 
-    def paper_mode(self, name, width_mm, height_mm):
+    @contextmanager
+    def opened_queue(self, name):
         handle = win.HANDLE()
         if not self.open_printer(name, ct.byref(handle), None):
             raise _windows_error("No se pudo abrir la cola USB")
         try:
+            yield handle
+        finally:
+            self.close_printer(handle)
+
+    def paper_mode(self, name, width_mm, height_mm):
+        with self.opened_queue(name) as handle:
             size = self.document_properties(None, handle, name, None, None, 0)
             if size < ct.sizeof(_PrintMode):
                 raise _windows_error("El controlador no devolvió una configuración de papel válida")
@@ -164,8 +191,6 @@ class _WindowsPrinter:
             if _PrintMode.from_buffer(merged).copies != 1:
                 raise LabelPrintError("El controlador no respetó una copia por página.")
             return merged
-        finally:
-            self.close_printer(handle)
 
     def send(self, name, port, dimensions, images):
         mode = self.paper_mode(name, *dimensions)
@@ -178,37 +203,71 @@ class _WindowsPrinter:
             plane = tuple(self.device_caps(dc, index) for index in (8, 10, 88, 90, 110, 111, 112, 113))
             if plane != (width, height, DPI, DPI, width, height, 0, 0):
                 raise LabelPrintError(f"Windows no habilitó el área de impresión de {dimensions[0]} × {dimensions[1]} mm a {DPI} dpi.")
-            return self.send_pages(dc, name, images, width, height)
+            with self.opened_queue(name) as handle:
+                return self.send_pages(dc, handle, name, images, width, height)
         finally:
             self.delete_dc(dc)
 
-    def send_pages(self, dc, name, images, width, height):
-        document = _DocInfo(ct.sizeof(_DocInfo), "Mostrador Local - Etiquetas", None, None, 0)
-        job_id = self.start_doc(dc, ct.byref(document))
-        if job_id <= 0:
-            raise _windows_error("Windows no inició el trabajo de etiquetas")
+    def send_pages(self, dc, handle, name, images, width, height):
         info = _BitmapInfo(ct.sizeof(_BitmapInfo), width, -height, 1, 24, 0)
         stride = (width * 3 + 3) // 4 * 4
-        sent = 0
+        total = sum(copies for _, copies in images)
+        job_ids = []
         try:
             for image, copies in images:
                 pixels = image.convert("RGB").tobytes("raw", "BGR", stride, 1)
                 for _ in range(copies):
-                    if self.start_page(dc) <= 0:
-                        raise _windows_error("Windows no inició una etiqueta")
-                    lines = self.draw(dc, 0, 0, width, height, 0, 0, width, height, pixels, ct.byref(info), 0, _SRCCOPY)
-                    if lines != height:
-                        raise _windows_error("Windows no dibujó la etiqueta completa")
-                    if self.end_page(dc) <= 0:
-                        raise _windows_error("Windows no cerró una etiqueta")
-                    sent += 1
-            if self.end_doc(dc) <= 0:
-                raise _windows_error("Windows no cerró el trabajo de etiquetas")
+                    # La B3S_P presentó una franja corrupta en un documento de varias páginas.
+                    job_id = self.send_page(dc, info, pixels, width, height)
+                    job_ids.append(job_id)
+                    self.wait_for_job(handle, job_id)
         except Exception as error:
-            message = str(error)
+            raise LabelPrintError(f"Windows recibió {len(job_ids)} de {total} etiquetas. {error} "
+                                  "Revisá el papel y la cola de Windows antes de reenviar.") from error
+        return PrintReceipt(name, tuple(job_ids))
+
+    def send_page(self, dc, info, pixels, width, height):
+        document = _DocInfo(ct.sizeof(_DocInfo), "Mostrador Local - Etiquetas", None, None, 0)
+        job_id = self.start_doc(dc, ct.byref(document))
+        if job_id <= 0:
+            raise _windows_error("Windows no inició el trabajo de etiquetas")
+        try:
+            if self.start_page(dc) <= 0:
+                raise _windows_error("Windows no inició la etiqueta")
+            lines = self.draw(dc, 0, 0, width, height, 0, 0, width, height, pixels, ct.byref(info), 0, _SRCCOPY)
+            if lines != height:
+                raise _windows_error("Windows no dibujó la etiqueta completa")
+            if self.end_page(dc) <= 0:
+                raise _windows_error("Windows no cerró la etiqueta")
+            if self.end_doc(dc) <= 0:
+                raise _windows_error("Windows no cerró el trabajo de la etiqueta")
+        except Exception as error:
             self.abort_doc(dc)
-            raise LabelPrintError(f"Trabajo {job_id}: {message} Revisá el papel y la cola de Windows antes de reenviar.") from error
-        return PrintReceipt(name, job_id, sent)
+            raise LabelPrintError(f"Trabajo {job_id}: {error}") from error
+        return job_id
+
+    def job_status(self, handle, job_id):
+        needed = win.DWORD()
+        self.get_job(handle, job_id, 1, None, 0, ct.byref(needed))
+        if needed.value:
+            buffer = ct.create_string_buffer(needed.value)
+            if self.get_job(handle, job_id, 1, buffer, len(buffer), ct.byref(needed)):
+                return _JobInfo.from_buffer(buffer).status
+        if ct.get_last_error() in _JOB_NOT_FOUND:
+            return None
+        raise _windows_error(f"No se pudo consultar el trabajo {job_id}")
+
+    def wait_for_job(self, handle, job_id):
+        deadline = monotonic() + _SPOOL_TIMEOUT_SECONDS
+        while True:
+            status = self.job_status(handle, job_id)
+            if status is None or status & _JOB_SENT:
+                return
+            if status & _JOB_NEEDS_ATTENTION:
+                raise LabelPrintError(f"El trabajo {job_id} requiere atención en la cola de Windows.")
+            if monotonic() >= deadline:
+                raise LabelPrintError(f"El trabajo {job_id} sigue pendiente en Windows.")
+            sleep(0.2)
 
 
 def print_label_batch(rows, width_mm, height_mm):
