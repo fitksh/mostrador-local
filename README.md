@@ -8,9 +8,9 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 
 ## Uso
 
-1. Instalá Mostral desde el instalador de Windows x64 y abrilo desde Inicio.
+1. Instalá Mostral desde el instalador de Windows x64 y abrilo desde Inicio. Se abre en pantalla completa. Usá `F11` para alternar o `Esc` para volver a la ventana normal.
 2. La aplicación abre la última copia válida y busca actualizaciones en segundo plano al iniciar y cada 10 minutos. También podés usar **Importar catálogo** con un JSON del mismo perfil. La barra inferior muestra la revisión activa y el estado de la sincronización.
-3. Buscá por nombre, presentación, PLU o código de barras. La primera columna muestra la foto local junto a los datos de cada resultado. Usá `Ctrl+F` para volver a buscar, la flecha abajo para ir a los resultados y `Esc` para limpiar la consulta. Las fichas inactivas se identifican al buscarlas.
+3. Buscá por nombre, presentación, PLU o código de barras. La primera columna muestra la foto local junto a los datos de cada resultado. Usá `Ctrl+F` para volver a buscar y la flecha abajo para ir a los resultados. En ventana normal, `Esc` limpia la consulta. Las fichas inactivas se identifican al buscarlas.
    Hacé clic en una foto para abrirla. Usá **Acercar**, **Alejar** o la rueda del mouse para cambiar el zoom y **Ajustar** para volver a ver la foto completa. La vista usa la foto guardada en el catálogo local y funciona sin conexión.
 4. Usá **Guardar respaldo** y elegí un archivo nuevo. Para restaurarlo, cerrá la aplicación, guardá una copia del archivo vigente y colocá el respaldo como `%LOCALAPPDATA%\Mostral\datos\catalogo.sqlite3`. Volvé a abrir la app y comprobá la fecha y revisión.
 

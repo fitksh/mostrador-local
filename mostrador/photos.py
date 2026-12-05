@@ -11,7 +11,7 @@ from PIL import Image, ImageTk
 
 ZOOM_STEPS = (0.5, 0.75, 1, 1.5, 2, 3, 4)
 FIT_ZOOM = ZOOM_STEPS.index(1)
-PHOTO_WIDTH, PHOTO_HEIGHT = 700, 550
+PHOTO_WIDTH, PHOTO_HEIGHT = 960, 760
 MIN_PHOTO_WIDTH, MIN_PHOTO_HEIGHT = 330, 240
 WINDOW_MARGIN = 14
 TITLE_BAR_SPACE = 32
@@ -136,7 +136,7 @@ class PhotoWindow(tk.Toplevel):
 
     def render(self, _event=None):
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
-        fit_scale = min(width / self.source.width, height / self.source.height, 2)
+        fit_scale = min(width / self.source.width, height / self.source.height, 3)
         scale = fit_scale * ZOOM_STEPS[self.zoom]
         size = max(1, round(self.source.width * scale)), max(1, round(self.source.height * scale))
         if self.photo is None or (self.photo.width(), self.photo.height()) != size:
