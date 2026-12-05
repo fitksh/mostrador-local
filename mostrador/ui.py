@@ -18,6 +18,7 @@ from mostrador.credentials import CredentialError
 from mostrador.install_update import launch_update
 from mostrador.labels import LabelWindow
 from mostrador.photos import PhotoWindow, read_photo
+from mostrador.scale_clock import PROFILE_NAME as SCALE_CLOCK_PROFILE, ScaleClockPanel
 from mostrador.sync import (
     CA_FILENAME, PROFILE, SYNC_INTERVAL_MS, TEST_PROFILE, SyncError, SyncResult, prepare_transition, sync_catalog,
 )
@@ -136,7 +137,9 @@ class CounterWindow:
         install = None
         if installation and version:
             install = lambda release: self.install_update(installation, update_directory, release, version)
-        UpdatePanel(frame, update_directory, version, install=install).grid(row=7, sticky="ew")
+        self.scale_clock = ScaleClockPanel(frame, catalog.path.parent / SCALE_CLOCK_PROFILE)
+        self.scale_clock.grid(row=7, sticky="ew")
+        UpdatePanel(frame, update_directory, version, install=install).grid(row=8, sticky="ew")
         self.revision = catalog.revision()
 
         self.query.trace_add("write", self.refresh)
@@ -159,6 +162,10 @@ class CounterWindow:
             return
         if self.sync_job is not None:
             messagebox.showinfo(title, "Esperá a que termine la operación del catálogo y volvé a intentar.",
+                                parent=self.root)
+            return
+        if self.scale_clock.busy:
+            messagebox.showinfo(title, "Esperá a que termine la sincronización de la balanza.",
                                 parent=self.root)
             return
         try:

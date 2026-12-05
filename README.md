@@ -16,6 +16,22 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 
 Usá la misma cuenta de Windows al actualizar. Los puestos que ya tenían Mostrador Local conservan sus datos, canal y credenciales en el perfil existente. En esos puestos, usá `%LOCALAPPDATA%\Mostrador Local` para las rutas de datos de esta guía.
 
+## Sincronizar el reloj de la balanza
+
+Usá **Sincronizar fecha y hora de la balanza** si falla la tarea de inicio de Windows. Confirmá que la Aura esté libre y fuera de una venta, en la pantalla de pesaje y en modo `DATOS` por RS-232. Mostral ejecuta el comando local de Kretz una vez y muestra si la balanza confirmó el cambio.
+
+En cada netbook, guardá `balanza-reloj.json` en la carpeta `datos` del perfil de Mostral, junto a `catalogo.sqlite3`. Indicá la ruta absoluta del proyecto Kretz con su `.venv`, el número de equipo del visor y el identificador de adaptador de ese puesto. Por ejemplo, para el equipo `01`:
+
+```json
+{
+  "kretz_root": "C:/ruta/al/kretz-integration-poc",
+  "device": 1,
+  "adapter_id": "<identificador de 64 caracteres>"
+}
+```
+
+Podés copiar el identificador del perfil registrado o consultarlo con `adapter-id --port` como indica el README de Kretz. El script detecta el COM actual del adaptador al sincronizar. Si Mostral informa un fallo, revisá el registro `logs/sync-clock-startup-private.log` en el proyecto Kretz y comprobá la hora de la balanza antes de volver a pulsar el botón.
+
 ## Preparar la sincronización en el puesto
 
 1. Con la cuenta de Windows del mostrador, copiá la CA pública entregada por el administrador como `%LOCALAPPDATA%\Mostral\datos\mostrador-ca.crt`. Si la carpeta todavía no existe, abrí Mostral una vez para crearla. La aplicación comprueba la huella SHA-256 DER publicada en [MOST-DOC-4](https://lific.dulceysalado.ar/MOST/pages/15) y usa esa CA para validar el certificado del servidor LAN.

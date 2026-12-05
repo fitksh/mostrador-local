@@ -14,6 +14,7 @@ from uuid import uuid4
 from mostrador.branding import APP_EXE, LEGACY_EXE
 from mostrador.catalog import Catalog, CatalogError
 from mostrador.updates import INSTALL_MODE, Release, UpdateError, version_key
+from mostrador.windows_process import start_external_process
 
 
 GENERIC_READ = 0x80000000
@@ -94,15 +95,7 @@ def handoff(root: Path, installer: Path) -> None:
         # NSIS requires an unquoted /D argument at the end, including paths with spaces.
         args = subprocess.list2cmdline([str(installer), "/S", "/MOSTRADOR-UPDATE", f"/HANDOFF={name}"])
         environment = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
-        bundle = getattr(sys, "_MEIPASS", None)
-        kernel.SetDllDirectoryW.argtypes = [wintypes.LPCWSTR]
-        if bundle and not kernel.SetDllDirectoryW(None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            subprocess.Popen(f"{args} /D={root}", executable=installer, cwd=root, env=environment)
-        finally:
-            if bundle:
-                kernel.SetDllDirectoryW(bundle)
+        start_external_process(f"{args} /D={root}", executable=installer, cwd=root, env=environment)
         if kernel.WaitForSingleObject(event, 5000) != 0:
             raise UpdateError("El instalador no confirmó el inicio. Mostral sigue abierto.")
     finally:
