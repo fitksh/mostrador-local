@@ -1,0 +1,158 @@
+name: Publicar Mostral
+
+on:
+  workflow_dispatch:
+    inputs:
+      operacion:
+        description: Validar un paquete, publicar una versión o volver a desplegar el canal vigente
+        type: choice
+        required: true
+        default: validar
+        options: [validar, publicar, redesplegar]
+      version:
+        description: Versión estable con formato vMAJOR.MINOR.PATCH. Dejar vacía para redesplegar.
+        type: string
+      notas:
+        description: Notas de la versión para GitHub y el actualizador
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: mostral-publicacion
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  preparar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.paquete.outputs.commit }}
+    steps:
+      - if: inputs.operacion != 'redesplegar'
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: inputs.operacion != 'redesplegar'
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.14.6'
+          architecture: x64
+      - name: Preparar y verificar el paquete Windows x64
+        if: inputs.operacion != 'redesplegar'
+        id: paquete
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install -r packaging/requirements.txt
+          $nsis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $compiler = if ($nsis) { $nsis.Source } else { "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          python -m mostrador.publish_release prepare "$env:RELEASE_TAG" $compiler
+      - if: inputs.operacion != 'redesplegar'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: instalador-mostral
+          path: dist/releases/${{ inputs.version }}/
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar:
+    if: inputs.operacion != 'validar'
+    needs: preparar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: mostral-produccion
+    permissions:
+      contents: write
+    outputs:
+      index_sha: ${{ steps.canal.outputs.index_sha }}
+      asset: ${{ steps.canal.outputs.asset }}
+      asset_sha: ${{ steps.canal.outputs.asset_sha }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: canal-actualizaciones
+          path: canal
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.14.6'
+      - run: python -m pip install -r requirements.txt
+      - if: inputs.operacion == 'publicar'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: instalador-mostral
+          path: dist/releases/${{ inputs.version }}
+      - name: Firmar y publicar la versión aprobada
+        if: inputs.operacion == 'publicar'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOSTRAL_SIGNING_KEY: ${{ secrets.MOSTRAL_SIGNING_KEY }}
+          RELEASE_TAG: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs.notas }}
+          RELEASE_COMMIT: ${{ needs.preparar.outputs.commit }}
+        run: python -m mostrador.publish_release publish "$RELEASE_TAG" "$RELEASE_COMMIT" canal
+      - name: Verificar el contenido que se desplegará
+        id: canal
+        env:
+          OPERACION: ${{ inputs.operacion }}
+        run: |
+          if [[ "$OPERACION" == 'redesplegar' ]]; then
+            python -m mostrador.publish_release inspect-channel canal --republish
+          else
+            python -m mostrador.publish_release inspect-channel canal
+          fi
+          mkdir sitio
+          git -C canal archive HEAD | tar -x -C sitio
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
+        with:
+          path: sitio
+
+  desplegar:
+    needs: publicar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+      - name: Comprobar el índice y el instalador que reciben las netbooks
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.page_url }}
+          INDEX_SHA: ${{ needs.publicar.outputs.index_sha }}
+          ASSET: ${{ needs.publicar.outputs.asset }}
+          ASSET_SHA: ${{ needs.publicar.outputs.asset_sha }}
+        run: |
+          for attempt in {1..30}; do
+            if curl --silent --show-error --fail --max-time 15 "${PAGES_URL%/}/latest.json" -o latest.json &&
+              printf '%s  latest.json\n' "$INDEX_SHA" | sha256sum --check --status; then
+              curl --silent --show-error --fail --max-time 120 "${PAGES_URL%/}/$ASSET" -o mostral.exe
+              printf '%s  mostral.exe\n' "$ASSET_SHA" | sha256sum --check
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'El índice publicado todavía no coincide con el despliegue.' >&2
+          exit 1

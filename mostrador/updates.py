@@ -134,6 +134,19 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def verify_signed_index(data: bytes, key: Ed25519PublicKey) -> Release:
+    if len(data) > INDEX_LIMIT:
+        raise UpdateError("El índice supera el límite permitido.")
+    envelope = json_object(data)
+    try:
+        manifest = base64.b64decode(envelope["manifest"], validate=True)
+        signature = base64.b64decode(envelope["signature"], validate=True)
+        key.verify(signature, SIGNATURE_CONTEXT + manifest)
+    except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
+        raise UpdateError("La firma del manifiesto no es válida.") from exc
+    return Release.from_manifest(manifest)
+
+
 class UpdateChannel:
     def __init__(self, directory: Path, current_version: str):
         self.directory = directory
@@ -168,16 +181,7 @@ class UpdateChannel:
         self.opener = build_opener(HTTPSHandler(context=context), NoRedirect())
 
     def verify_index(self, data: bytes) -> Release:
-        if len(data) > INDEX_LIMIT:
-            raise UpdateError("El índice supera el límite permitido.")
-        envelope = json_object(data)
-        try:
-            manifest = base64.b64decode(envelope["manifest"], validate=True)
-            signature = base64.b64decode(envelope["signature"], validate=True)
-            self.key.verify(signature, SIGNATURE_CONTEXT + manifest)
-        except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
-            raise UpdateError("La firma del manifiesto no es válida.") from exc
-        return Release.from_manifest(manifest)
+        return verify_signed_index(data, self.key)
 
     def blocks(self, name: str, limit: int, seconds: int):
         deadline = monotonic() + seconds

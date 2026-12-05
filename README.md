@@ -113,6 +113,16 @@ Si la versión nueva cambió el esquema y la anterior no puede leerlo, con Mostr
 
 Se usa NSIS para mantener la instalación por usuario. El [canal de producción](https://fitksh.github.io/mostrador-local/latest.json) sirve el instalador aprobado y su índice firmado por HTTPS desde la rama `canal-actualizaciones` de GitHub Pages. La cuenta de publicación conserva el acceso a GitHub y la clave privada de firma. La aplicación usa la clave pública Ed25519 que se le entrega por un canal de confianza y verifica la firma, la versión estable, Windows x64, el tamaño y SHA-256.
 
+### Publicar desde GitHub Actions
+
+1. Integrá los cambios a `main`. Abrí [Publicar Mostral](https://github.com/fitksh/mostrador-local/actions/workflows/publicar-mostral.yml) y elegí **Run workflow** en `main`. Ingresá la versión con el formato `v0.5.8` y las notas. **validar** genera o verifica el paquete para revisarlo. **publicar** también lo distribuye a las netbooks.
+2. Para **publicar**, un revisor del entorno `mostral-produccion` aprueba el paquete en la ejecución. GitHub fija la etiqueta al commit utilizado para compilar. Si esa versión ya está publicada, se verifica y reutiliza su instalador. El flujo firma con `MOSTRAL_SIGNING_KEY`, actualiza `canal-actualizaciones` y comprueba que el índice y el EXE estén disponibles en GitHub Pages.
+3. En Mostral, abrí **Buscar actualización → Ver actualización → Descargar → Instalar y reiniciar**. Registrá el resultado del piloto en [MOST-6](https://lific.dulceysalado.ar/MOST/issues/MOST-6).
+
+El entorno `mostral-produccion` admite solo `main`. La configuración inicial requiere guardar como secreto `MOSTRAL_SIGNING_KEY` los 32 bytes privados Ed25519 en base64. Usá la clave que ya valida el índice vigente en las netbooks. El trabajo de firma vuelve a comprobar esa clave antes de publicar. **redesplegar** restaura en Pages la copia de la rama del canal cuando coincide con el índice que las netbooks ya reciben.
+
+### Firmar manualmente desde el puesto de publicación
+
 #### Preparar un ensayo o un lanzamiento aprobado
 
 1. En producción usá la clave del canal existente. Para un ensayo independiente, generá una clave privada protegida y guardala fuera del repositorio en una carpeta con acceso restringido.
