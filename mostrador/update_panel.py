@@ -8,7 +8,7 @@ from threading import Thread
 from tkinter import ttk
 
 from mostrador.branding import APP_NAME
-from mostrador.updates import CONFIG_NAME, INSTALL_MODE, UpdateChannel, UpdateError
+from mostrador.updates import CACHE_AGE, INSTALL_MODE, UpdateChannel, UpdateError
 
 
 class UpdatePanel(ttk.Frame):
@@ -23,6 +23,7 @@ class UpdatePanel(ttk.Frame):
         self.details = None
         self.events = SimpleQueue()
         self.callback = None
+        self.check_timer = None
         self.busy = False
 
         ttk.Label(self, text=f"Versión {version}" if version else "Versión de desarrollo").pack(side="left")
@@ -34,15 +35,22 @@ class UpdatePanel(ttk.Frame):
         self.folder_button = ttk.Button(self, text="Abrir carpeta", command=self.open_folder)
         self.install_button = ttk.Button(self, text="Instalar y reiniciar", command=lambda: self.install(self.release))
         self.bind("<Destroy>", self.stop)
-        if version and (directory / CONFIG_NAME).is_file():
-            self.callback = self.after_idle(self.check)
+        if version:
+            self.check_timer = self.after_idle(self.scheduled_check)
         else:
             self.check_button.pack_forget()
 
     def stop(self, event):
-        if event.widget is self and self.callback is not None:
-            self.after_cancel(self.callback)
-            self.callback = None
+        if event.widget is self:
+            if self.callback is not None:
+                self.after_cancel(self.callback)
+            if self.check_timer is not None:
+                self.after_cancel(self.check_timer)
+
+    def scheduled_check(self):
+        self.check_timer = self.after(CACHE_AGE * 1000, self.scheduled_check)
+        if self.release is None:
+            self.check()
 
     def check(self, *, manual=False):
         if self.busy:
@@ -104,6 +112,8 @@ class UpdatePanel(ttk.Frame):
             (self.directory / "aplazada.txt").write_text(self.release.version, encoding="ascii")
         except OSError:
             self.status.configure(text="Actualización aplazada para esta sesión.")
+        else:
+            self.release = None
 
     def download(self):
         if self.busy:

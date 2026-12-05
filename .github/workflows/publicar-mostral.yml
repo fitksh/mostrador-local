@@ -1,4 +1,5 @@
 name: Publicar Mostral
+run-name: Mostral · ${{ inputs.operacion }} ${{ inputs.version }}
 
 on:
   workflow_dispatch:
@@ -79,6 +80,7 @@ jobs:
     permissions:
       contents: write
     outputs:
+      index_path: ${{ steps.canal.outputs.index_path }}
       index_sha: ${{ steps.canal.outputs.index_sha }}
       asset: ${{ steps.canal.outputs.asset }}
       asset_sha: ${{ steps.canal.outputs.asset_sha }}
@@ -141,12 +143,13 @@ jobs:
       - name: Comprobar el índice y el instalador que reciben las netbooks
         env:
           PAGES_URL: ${{ steps.pages.outputs.page_url }}
+          INDEX_PATH: ${{ needs.publicar.outputs.index_path }}
           INDEX_SHA: ${{ needs.publicar.outputs.index_sha }}
           ASSET: ${{ needs.publicar.outputs.asset }}
           ASSET_SHA: ${{ needs.publicar.outputs.asset_sha }}
         run: |
           for attempt in {1..30}; do
-            if curl --silent --show-error --fail --max-time 15 "${PAGES_URL%/}/latest.json" -o latest.json &&
+            if curl --silent --show-error --fail --max-time 15 "${PAGES_URL%/}/$INDEX_PATH" -o latest.json &&
               printf '%s  latest.json\n' "$INDEX_SHA" | sha256sum --check --status; then
               curl --silent --show-error --fail --max-time 120 "${PAGES_URL%/}/$ASSET" -o mostral.exe
               printf '%s  mostral.exe\n' "$ASSET_SHA" | sha256sum --check

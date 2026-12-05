@@ -12,10 +12,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from mostrador.release_signing import sign_release
-from mostrador.updates import INDEX_LIMIT, INDEX_NAME, INSTALL_MODE, Release, UpdateError, verify_signed_index, version_key
+from mostrador.updates import (
+    INDEX_LIMIT, INDEX_NAME, INSTALL_MODE, PAGES_URL, PRODUCTION_CHANNEL_PATH, PRODUCTION_PUBLIC_KEY,
+    Release, UpdateError, verify_signed_index, version_key,
+)
 
 
 def command(*args, cwd=None):
@@ -86,17 +89,18 @@ def prepare(tag, makensis):
 
 def stage_channel(folder, channel, release, manifest, key, notes):
     index = channel / INDEX_NAME
-    previous = verify_signed_index(index.read_bytes(), key.public_key())
-    current = version_key(release.version)
-    if current < version_key(previous.version):
-        raise UpdateError(f"El canal ya ofrece una versión superior ({previous.version}).")
-    if release.version == previous.version:
-        if not release.matches(channel / manifest["tag"] / previous.filename):
-            raise UpdateError("El canal ya ofrece un paquete distinto con ese número de versión.")
-        return
+    if index.is_file():
+        previous = verify_signed_index(index.read_bytes(), key.public_key())
+        if version_key(release.version) < version_key(previous.version):
+            raise UpdateError(f"El canal ya ofrece una versión superior ({previous.version}).")
+        if release.version == previous.version:
+            if not release.matches(channel / manifest["tag"] / previous.filename):
+                raise UpdateError("El canal ya ofrece un paquete distinto con ese número de versión.")
+            return
+    elif channel.exists():
+        raise UpdateError("La carpeta del canal existe y falta su índice firmado.")
     alias = f"MostradorLocal-{release.version}-windows-x64.exe"
     destination = channel / manifest["tag"] / alias
-    destination.parent.mkdir(exist_ok=True)
     with TemporaryDirectory() as directory:
         signing = Path(directory)
         if destination.exists() and not release.matches(destination):
@@ -109,6 +113,7 @@ def stage_channel(folder, channel, release, manifest, key, notes):
         verified = verify_signed_index(signed_index.read_bytes(), key.public_key())
         if not verified.matches(signing / alias):
             raise UpdateError("El paquete firmado no pudo verificarse.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(signing / alias, destination)
         shutil.copyfile(signed_index, index)
 
@@ -153,31 +158,40 @@ def publish(tag, commit, channel):
     if not encoded_key:
         raise UpdateError("Falta MOSTRAL_SIGNING_KEY en el entorno mostral-produccion.")
     key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(encoded_key, validate=True))
+    if key.public_key().public_bytes_raw().hex() != PRODUCTION_PUBLIC_KEY:
+        raise UpdateError("La clave de GitHub no coincide con la clave pública incluida en Mostral.")
     folder = Path("dist/releases") / tag
     notes = os.environ.get("RELEASE_NOTES", "").strip()
     release, manifest = read_package(folder, tag, commit)
-    stage_channel(folder, channel, release, manifest, key, notes)
+    stage_channel(folder, channel / PRODUCTION_CHANNEL_PATH, release, manifest, key, notes)
     publish_github(folder, tag, commit, notes)
     if command("git", "status", "--porcelain", cwd=channel):
-        command("git", "add", "--", INDEX_NAME, tag, cwd=channel)
+        command("git", "add", "--", PRODUCTION_CHANNEL_PATH, cwd=channel)
         command("git", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
                 "commit", "-m", f"Publica Mostral {tag} en el canal firmado", cwd=channel)
         command("git", "push", "origin", "HEAD:refs/heads/canal-actualizaciones", cwd=channel)
 
 
 def inspect_channel(channel, republish=False):
-    index = channel / INDEX_NAME
+    production = channel / PRODUCTION_CHANNEL_PATH
+    active = channel if republish and not production.is_dir() else production
+    prefix = f"{PRODUCTION_CHANNEL_PATH}/" if active == production else ""
+    index = active / INDEX_NAME
     current = index.read_bytes()
     if republish:
-        with urlopen("https://fitksh.github.io/mostrador-local/latest.json", timeout=15) as response:
+        with urlopen(f"{PAGES_URL}{prefix}{INDEX_NAME}", timeout=15) as response:
             if response.read(INDEX_LIMIT + 1) != current:
                 raise UpdateError("El índice de la rama difiere del canal activo. Usá publicar con su etiqueta.")
-    manifest = base64.b64decode(json.loads(current)["manifest"], validate=True)
-    release = Release.from_manifest(manifest)
+    if active == production:
+        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(PRODUCTION_PUBLIC_KEY))
+        release = verify_signed_index(current, key)
+    else:
+        release = Release.from_manifest(base64.b64decode(json.loads(current)["manifest"], validate=True))
     path = f"v{release.version}/{release.filename}"
-    if not release.matches(channel / path):
+    if not release.matches(active / path):
         raise UpdateError("El instalador del canal no coincide con el índice.")
-    write_outputs(index_sha=digest(index), asset=path, asset_sha=release.sha256)
+    write_outputs(index_path=f"{prefix}{INDEX_NAME}", index_sha=digest(index),
+                  asset=f"{prefix}{path}", asset_sha=release.sha256)
 
 
 def main():

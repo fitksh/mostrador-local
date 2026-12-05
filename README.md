@@ -90,7 +90,7 @@ Para distribuir una versión, partí de un commit revisado con todo el código y
 .\.venv\Scripts\python.exe packaging/release.py --tag v0.6.0 --makensis (Get-Command makensis.exe).Source
 ```
 
-Al subir una etiqueta con ese formato, **Preparar instalador Windows x64** ejecuta el mismo paso en GitHub Actions. Se prueban y empaquetan los archivos del commit etiquetado y se entregan dos archivos en `dist/releases/v0.6.0/` y en el artefacto de la ejecución:
+La opción **validar** del flujo **Publicar Mostral** ejecuta el mismo paso en GitHub Actions. Se prueban y empaquetan los archivos del commit elegido y se entregan dos archivos en `dist/releases/v0.6.0/` y en el artefacto de la ejecución:
 
 - El instalador Windows x64.
 - `manifest.json` con versión, etiqueta, commit, plataforma, herramientas, tamaño y SHA-256 del instalador.
@@ -101,7 +101,7 @@ El instalador histórico [0.4.0](https://github.com/fitksh/mostrador-local/relea
 
 ### Canal de actualización del programa
 
-El ejecutable muestra su versión de compilación. Con un canal configurado, consulta en segundo plano al abrir y permite **Buscar actualización** para volver a consultar. **Ver actualización** muestra la versión nueva y sus notas. **Más tarde** aplaza esa versión en el puesto. **Descargar** muestra el progreso y habilita **Abrir carpeta** cuando el archivo queda verificado. Si la aplicación y el paquete firmado admiten la instalación desde Mostral, aparece **Instalar y reiniciar**. Para habilitar esta opción en un puesto con 0.4.0, primero instalá manualmente una versión que incluya la función.
+Desde la 0.5.8, Mostral trae el canal y su clave pública incorporados. Busca actualizaciones en segundo plano al abrir y vuelve a consultar durante la sesión. **Buscar actualización** consulta de inmediato. **Ver actualización** muestra la versión y las notas. **Más tarde** aplaza esa versión en el puesto. **Descargar** verifica el instalador antes de habilitar **Instalar y reiniciar**. Para incorporar un puesto anterior, instalá una vez la versión vigente desde GitHub Releases con la misma cuenta de Windows. Desde entonces recibe las próximas versiones dentro de Mostral.
 
 Al confirmar, Mostral vuelve a verificar el instalador y guarda una copia comprobada del SQLite en `actualizaciones\respaldos`. El instalador espera el cierre y toma una copia del catálogo cerrado antes de que la versión nueva pueda migrarlo. Conserva el programa anterior en `app-anterior` y le da 30 segundos al nuevo para abrir el catálogo e iniciar el buscador. Si el arranque falla o agota la espera, el instalador repone el programa y el catálogo anteriores y vuelve a abrir Mostral. El resultado queda en `actualizacion.log`, junto a `app`. El piloto en las netbooks se sigue en [MOST-6](https://lific.dulceysalado.ar/MOST/issues/MOST-6).
 
@@ -111,7 +111,7 @@ Si la versión nueva abre con errores o el proceso se interrumpe, cerrá Mostral
 
 Si la versión nueva cambió el esquema y la anterior no puede leerlo, con Mostral cerrado aplicá el procedimiento de restauración de **Uso** con el respaldo de `actualizaciones\respaldos` guardado antes del cambio. Conservá el archivo activo para recuperar movimientos posteriores al respaldo.
 
-Se usa NSIS para mantener la instalación por usuario. El [canal de producción](https://fitksh.github.io/mostrador-local/latest.json) sirve el instalador aprobado y su índice firmado por HTTPS desde la rama `canal-actualizaciones` de GitHub Pages. La cuenta de publicación conserva el acceso a GitHub y la clave privada de firma. La aplicación usa la clave pública Ed25519 que se le entrega por un canal de confianza y verifica la firma, la versión estable, Windows x64, el tamaño y SHA-256.
+Se usa NSIS para mantener la instalación por usuario. El [canal de producción](https://fitksh.github.io/mostrador-local/estable/latest.json) sirve el instalador y su índice firmado por HTTPS. La aplicación usa la clave pública Ed25519 incorporada y verifica la firma, la versión estable, Windows x64, el tamaño y SHA-256. El [canal anterior](https://fitksh.github.io/mostrador-local/latest.json) ofrece la 0.5.7 a los puestos que todavía usan esa configuración.
 
 ### Publicar desde GitHub Actions
 
@@ -119,13 +119,13 @@ Se usa NSIS para mantener la instalación por usuario. El [canal de producción]
 2. Para **publicar**, un revisor del entorno `mostral-produccion` aprueba el paquete en la ejecución. GitHub fija la etiqueta al commit utilizado para compilar. Si esa versión ya está publicada, se verifica y reutiliza su instalador. El flujo firma con `MOSTRAL_SIGNING_KEY`, actualiza `canal-actualizaciones` y comprueba que el índice y el EXE estén disponibles en GitHub Pages.
 3. En Mostral, abrí **Buscar actualización → Ver actualización → Descargar → Instalar y reiniciar**. Registrá el resultado del piloto en [MOST-6](https://lific.dulceysalado.ar/MOST/issues/MOST-6).
 
-El entorno `mostral-produccion` admite solo `main`. La configuración inicial requiere guardar como secreto `MOSTRAL_SIGNING_KEY` los 32 bytes privados Ed25519 en base64. Usá la clave que ya valida el índice vigente en las netbooks. El trabajo de firma vuelve a comprobar esa clave antes de publicar. **redesplegar** restaura en Pages la copia de la rama del canal cuando coincide con el índice que las netbooks ya reciben.
+El entorno `mostral-produccion` admite solo `main`. `MOSTRAL_SIGNING_KEY` guarda la clave privada Ed25519 en el entorno protegido de GitHub. El trabajo de firma comprueba que corresponda a la clave pública incorporada. **redesplegar** vuelve a servir la copia de la rama del canal cuando coincide con el índice público.
 
-### Firmar manualmente desde el puesto de publicación
+### Probar un canal independiente
 
 #### Preparar un ensayo o un lanzamiento aprobado
 
-1. En producción usá la clave del canal existente. Para un ensayo independiente, generá una clave privada protegida y guardala fuera del repositorio en una carpeta con acceso restringido.
+1. Para un ensayo independiente, generá una clave privada protegida y guardala fuera del repositorio en una carpeta con acceso restringido.
 
    ```powershell
    python -m mostrador.release_signing keygen --key 'C:\Publicacion\mostrador-ed25519.pem'
@@ -137,18 +137,18 @@ El entorno `mostral-produccion` admite solo `main`. La configuración inicial re
    python -m mostrador.release_signing sign --key 'C:\Publicacion\mostrador-ed25519.pem' --manifest .\dist\releases\v0.6.0\manifest.json --notes 'C:\Publicacion\notas.txt'
    ```
 
-3. Publicá el índice firmado junto al EXE en la carpeta de su versión, en un mismo despliegue de Pages. Usá el nombre exacto del manifiesto firmado. Mientras haya clientes 0.5.1–0.5.3, firmá una copia del manifiesto que apunte al mismo instalador bajo el alias `MostradorLocal-<versión>-windows-x64.exe` y publicá ese alias en el canal. En GitHub Releases usá `Mostral-<versión>-windows-x64.exe` y el manifiesto de compilación. Conservá las rutas de las versiones publicadas.
+3. En el servidor HTTPS de ensayo, colocá `latest.json` en la raíz del canal y el EXE en la carpeta de su etiqueta. Usá el nombre exacto del instalador declarado en el manifiesto firmado.
 4. En un perfil Windows de ensayo, creá `%LOCALAPPDATA%\Mostral\actualizaciones\canal.json`. Usá la URL del directorio de distribución y la clave pública hexadecimal que devolvió el comando `keygen`.
 
    ```json
    {
-     "url": "https://fitksh.github.io/mostrador-local/",
+     "url": "https://actualizaciones.ejemplo.test/mostral/",
      "public_key": "<clave pública hexadecimal de 64 caracteres>"
    }
    ```
 
    Si el servidor usa una CA privada, colocá su certificado público confiable en `actualizaciones\canal-ca.crt`. En ausencia de ese archivo se usan las CA del sistema. Conservá la verificación TLS y entregá la clave pública y la CA por un medio de confianza del administrador. Mantené independientes los archivos y las credenciales de sincronización del catálogo.
-5. Abrí una versión inferior en el perfil de ensayo y probá disponibilidad, aplazamiento, búsqueda manual, descarga y búsqueda de catálogo sin red. El último índice válido se vuelve a verificar al leerlo del disco y puede reutilizarse durante seis horas. La búsqueda manual consulta el servidor. Los instaladores verificados quedan en `actualizaciones\preparadas`, fuera de la carpeta `datos`.
+5. Abrí una versión inferior en el perfil de ensayo y probá disponibilidad, aplazamiento, búsqueda manual, descarga y búsqueda de catálogo sin red. El último índice válido se vuelve a verificar al leerlo del disco y puede reutilizarse durante una hora. La búsqueda manual consulta el servidor. Los instaladores verificados quedan en `actualizaciones\preparadas`, fuera de la carpeta `datos`.
 
 ## Archivo de intercambio
 

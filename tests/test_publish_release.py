@@ -63,6 +63,18 @@ class PublishReleaseTests(unittest.TestCase):
             stage_channel(folder, self.channel, release, manifest, self.key, "")
         self.assertEqual(index.read_bytes(), before)
 
+    def test_initial_publish_in_new_subdirectory_preserves_legacy_index(self):
+        legacy = (self.channel / INDEX_NAME).read_bytes()
+        folder = self.package("0.5.8")
+        release, manifest = read_package(folder, "v0.5.8", "a" * 40)
+        production = self.channel / "estable"
+        key = Ed25519PrivateKey.generate()
+        stage_channel(folder, production, release, manifest, key, "Primer lanzamiento del canal")
+        signed = (production / INDEX_NAME).read_bytes()
+        installed = verify_signed_index(signed, key.public_key())
+        self.assertTrue(installed.matches(production / "v0.5.8" / installed.filename))
+        self.assertEqual((self.channel / INDEX_NAME).read_bytes(), legacy)
+
     def test_package_rejects_unexpected_commit_and_changed_binary(self):
         folder = self.package("0.5.7")
         with self.assertRaises(UpdateError):

@@ -14,7 +14,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mostrador.branding import APP_NAME, LEGACY_NAME, profile_directory
 from mostrador.install_update import launch_update
 from mostrador.release_signing import sign_release
-from mostrador.updates import CACHE_NAME, CONFIG_NAME, INSTALL_MODE, Release, UpdateChannel, UpdateError, version_key
+from mostrador.updates import (
+    CACHE_NAME, CONFIG_NAME, INSTALL_MODE, PAGES_URL, PRODUCTION_CHANNEL_URL, PRODUCTION_PUBLIC_KEY,
+    Release, UpdateChannel, UpdateError, version_key,
+)
 
 
 class Response(BytesIO):
@@ -60,6 +63,28 @@ class UpdateTests(unittest.TestCase):
                 release = self.channel.verify_index(self.sign("0.5.4", mode=INSTALL_MODE, executable=executable))
                 self.assertEqual(release.filename, f"{executable}-0.5.4-windows-x64.exe")
                 self.assertEqual(release.install_mode, INSTALL_MODE)
+
+    def test_new_installation_checks_the_official_channel_without_configuration(self):
+        directory = self.directory / "updates"
+        public = self.key.public_key().public_bytes_raw().hex()
+        with patch("mostrador.updates.PRODUCTION_PUBLIC_KEY", public):
+            channel = UpdateChannel(directory, "0.4.9")
+        channel.opener = Mock()
+        channel.opener.open.return_value = Response(self.sign())
+        self.assertEqual(channel.check().version, "0.4.10")
+        self.assertEqual(channel.opener.open.call_args.args[0].full_url, PRODUCTION_CHANNEL_URL + "latest.json")
+        self.assertTrue((directory / CACHE_NAME).is_file())
+        self.assertFalse((directory / CONFIG_NAME).exists())
+
+    def test_old_official_configuration_uses_the_public_key_bundled_with_the_app(self):
+        (self.directory / CONFIG_NAME).write_text(json.dumps({
+            "url": PAGES_URL.rstrip("/"), "public_key": self.key.public_key().public_bytes_raw().hex(),
+        }), encoding="utf-8")
+        channel = UpdateChannel(self.directory, "0.5.7")
+        self.assertEqual(channel.base_url, PRODUCTION_CHANNEL_URL)
+        self.assertEqual(channel.key.public_bytes_raw().hex(), PRODUCTION_PUBLIC_KEY)
+        with self.assertRaisesRegex(UpdateError, "firma"):
+            channel.verify_index(self.sign("0.5.8"))
 
     def test_existing_windows_catalog_keeps_its_profile_and_channel(self):
         self.assertEqual(profile_directory(self.directory), self.directory / APP_NAME)

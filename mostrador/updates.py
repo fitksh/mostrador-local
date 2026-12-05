@@ -26,7 +26,11 @@ CONFIG_NAME = "canal.json"
 CA_NAME = "canal-ca.crt"
 INDEX_NAME = "latest.json"
 CACHE_NAME = "ultimo-manifiesto.json"
-CACHE_AGE = 6 * 60 * 60
+CACHE_AGE = 60 * 60
+PAGES_URL = "https://fitksh.github.io/mostrador-local/"
+PRODUCTION_CHANNEL_PATH = "estable"
+PRODUCTION_CHANNEL_URL = f"{PAGES_URL}{PRODUCTION_CHANNEL_PATH}/"
+PRODUCTION_PUBLIC_KEY = "ce39b36fc549bc9844db5132e87a68a9504b23f0c9636e03ce53008dadb05c60"
 MANIFEST_LIMIT = 16 * 1024
 INDEX_LIMIT = 32 * 1024
 INSTALLER_LIMIT = 128 * 1024 * 1024
@@ -151,11 +155,15 @@ class UpdateChannel:
     def __init__(self, directory: Path, current_version: str):
         self.directory = directory
         self.current_version = version_key(current_version)
-        with (directory / CONFIG_NAME).open("rb") as config_file:
-            data = config_file.read(8193)
-        if len(data) > 8192:
-            raise UpdateError("El archivo canal.json supera el límite permitido.")
-        config = json_object(data)
+        try:
+            with (directory / CONFIG_NAME).open("rb") as config_file:
+                data = config_file.read(8193)
+        except FileNotFoundError:
+            config = {"url": PRODUCTION_CHANNEL_URL, "public_key": PRODUCTION_PUBLIC_KEY}
+        else:
+            if len(data) > 8192:
+                raise UpdateError("El archivo canal.json supera el límite permitido.")
+            config = json_object(data)
         try:
             url = config["url"]
             location = urlsplit(url)
@@ -172,12 +180,16 @@ class UpdateChannel:
             ):
                 raise ValueError("Se requiere una URL HTTPS directa.")
             self.base_url = urlunsplit(("https", location.netloc, location.path.rstrip("/") + "/", "", ""))
-            self.key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(config["public_key"]))
+            official = self.base_url in (PAGES_URL, PRODUCTION_CHANNEL_URL)
+            if official:
+                self.base_url = PRODUCTION_CHANNEL_URL
+            public_key = PRODUCTION_PUBLIC_KEY if official else config["public_key"]
+            self.key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise UpdateError("Revisá el archivo canal.json y la clave pública del canal.") from exc
 
         ca = directory / CA_NAME
-        context = ssl.create_default_context(cafile=str(ca) if ca.is_file() else None)
+        context = ssl.create_default_context(cafile=str(ca) if not official and ca.is_file() else None)
         self.opener = build_opener(HTTPSHandler(context=context), NoRedirect())
 
     def verify_index(self, data: bytes) -> Release:
@@ -186,7 +198,10 @@ class UpdateChannel:
     def blocks(self, name: str, limit: int, seconds: int):
         deadline = monotonic() + seconds
         received = 0
-        request = Request(self.base_url + name, headers={"Accept-Encoding": "identity"})
+        headers = {"Accept-Encoding": "identity"}
+        if name == INDEX_NAME:
+            headers["Cache-Control"] = "no-cache"
+        request = Request(self.base_url + name, headers=headers)
         with self.opener.open(request, timeout=5) as response:
             if response.status != 200:
                 raise UpdateError("El servidor devolvió una respuesta inesperada.")
@@ -225,6 +240,7 @@ class UpdateChannel:
         )):
             raise UpdateError("El canal devolvió una versión anterior o cambió un lanzamiento publicado.")
         try:
+            self.directory.mkdir(parents=True, exist_ok=True)
             with staged_file(cache, ".tmp") as temporary:
                 temporary.write(data)
         except OSError:
