@@ -2,13 +2,14 @@
 
 import sqlite3
 import tkinter as tk
+from bisect import bisect_right
 from collections import OrderedDict
 from datetime import datetime
 from math import ceil
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 from PIL import Image, ImageTk
 
@@ -26,9 +27,11 @@ from mostrador.update_panel import UpdatePanel
 from mostrador.updates import UpdateError, installed_version
 
 
-THUMBNAIL_SIZE = 90
-PHOTO_COLUMN_WIDTH = THUMBNAIL_SIZE + 16
+THUMBNAIL_SIZE = 180
+PHOTO_COLUMN_WIDTH = THUMBNAIL_SIZE + 24
+PHOTO_ROW_PADDING = 12
 THUMBNAIL_CACHE_SIZE = 96
+NAME_CELL_PADDING = 10
 CHECKED, UNCHECKED, UNAVAILABLE = "☑", "☐", "—"
 
 
@@ -40,8 +43,9 @@ class CounterWindow:
         update_directory = catalog.path.parent.parent / "actualizaciones"
         self.results = {}
         self.result_order = []
+        self.thumbnail_size = THUMBNAIL_SIZE
         self.photo_cache = OrderedDict()
-        self.photo_refresh = None
+        self.visible_refresh = None
         self.photo_window = None
         self.marked = set()
         self.labels = None
@@ -61,12 +65,13 @@ class CounterWindow:
         root.geometry(f"{width}x{height}")
 
         style = ttk.Style(root)
-        style.configure("Treeview", rowheight=32, font=("Segoe UI", 11))
-        style.configure("Catalog.Treeview", rowheight=THUMBNAIL_SIZE + 12)
+        self.catalog_font = font.Font(root=root, family="Segoe UI", size=11)
+        style.configure("Treeview", rowheight=32, font=self.catalog_font)
+        style.configure("Catalog.Treeview", rowheight=self.thumbnail_size + PHOTO_ROW_PADDING)
         style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
         style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"), foreground="#153342")
 
-        frame = ttk.Frame(root, padding=(20, 14))
+        frame = ttk.Frame(root, padding=14)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(3, weight=1)
@@ -98,28 +103,29 @@ class CounterWindow:
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         columns = (
-            ("name", "Producto", 146, True, "w"),
+            ("name", "Producto", 60, True, "w"),
             ("price", "Precio minorista", 114, False, "e"),
             ("unit", "Unidad", 62, False, "w"),
             ("plu", "PLU", 54, False, "center"),
-            ("state", "Estado", 65, False, "w"),
+            ("state", "Estado", 60, False, "w"),
             ("labels", "Etiquetas", 74, False, "center"),
         )
         self.tree = ttk.Treeview(
             table, columns=[column[0] for column in columns], show=("tree", "headings"),
-            selectmode="browse", style="Catalog.Treeview",
+            selectmode="browse", style="Catalog.Treeview", height=1,
         )
         self.tree.heading("#0", text="Foto")
         self.tree.column("#0", width=PHOTO_COLUMN_WIDTH, minwidth=PHOTO_COLUMN_WIDTH, stretch=False, anchor="center")
         for key, label, width, stretch, anchor in columns:
             self.tree.heading(key, text=label, anchor=anchor)
-            self.tree.column(key, width=width, minwidth=110 if stretch else 45, stretch=stretch, anchor=anchor)
+            self.tree.column(key, width=width, minwidth=45, stretch=stretch, anchor=anchor)
         self.tree.grid(row=0, column=0, sticky="nsew")
         self.tree.tag_configure("inactive", foreground="#6b6259")
         self.tree.bind("<Button-1>", self.click_result)
         self.tree.bind("<space>", self.toggle_selected_label)
-        self.tree.bind("<Configure>", self.queue_photos)
-        self.tree.bind("<Map>", self.queue_photos)
+        self.tree.bind("<Configure>", self.queue_visible_rows)
+        self.tree.bind("<Map>", self.queue_visible_rows)
+        self.tree.bind("<B1-Motion>", self.queue_visible_rows)
         self.scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=self.results_scrolled)
@@ -196,7 +202,7 @@ class CounterWindow:
             self.tree.selection_set(first)
             self.tree.focus(first)
         self.tree.yview_moveto(scroll)
-        self.queue_photos()
+        self.queue_visible_rows()
         self.update_mark_buttons()
         if self.revision:
             date = datetime.fromisoformat(self.revision.generated_at).astimezone()
@@ -211,37 +217,61 @@ class CounterWindow:
 
     def results_scrolled(self, first, last):
         self.scroll.set(first, last)
-        self.queue_photos()
+        self.queue_visible_rows()
 
-    def queue_photos(self, *_args):
-        if self.photo_refresh is None:
-            self.photo_refresh = self.root.after_idle(self.load_visible_photos)
+    def queue_visible_rows(self, *_args):
+        if self.visible_refresh is None:
+            self.visible_refresh = self.root.after_idle(self.update_visible_rows)
 
-    def load_visible_photos(self):
-        self.photo_refresh = None
+    def update_visible_rows(self):
+        self.visible_refresh = None
         if not self.result_order or not self.tree.winfo_ismapped():
             return
         first, last = self.tree.yview()
         size = len(self.result_order)
-        visible = self.result_order[max(0, round(first * size) - 1):ceil(last * size) + 1]
+        top = min(round(first * size), size - 1)
+        first_row = self.tree.bbox(self.result_order[top])
+        if first_row:
+            # Treeview scrolls by rows and needs room to display at least one complete row.
+            body_height = self.tree.winfo_height() - first_row[1] - 2
+            thumbnail_size = min(THUMBNAIL_SIZE, max(1, body_height - PHOTO_ROW_PADDING))
+            if thumbnail_size != self.thumbnail_size:
+                self.thumbnail_size = thumbnail_size
+                self.photo_cache.clear()
+                ttk.Style(self.root).configure("Catalog.Treeview", rowheight=thumbnail_size + PHOTO_ROW_PADDING)
+        visible = self.result_order[max(0, top - 1):ceil(last * size) + 1]
         missing = [int(item) for item in visible if item not in self.photo_cache]
         blobs = self.catalog.thumbnails(missing)
+        name_width = self.tree.column("name", "width") - NAME_CELL_PADDING
         for item in visible:
             if item not in self.photo_cache:
                 self.photo_cache[item] = self.make_photo(blobs.get(int(item)))
             self.photo_cache.move_to_end(item)
             photo = self.photo_cache[item]
             self.tree.item(item, image=(photo,) if photo else (), text="" if photo else "Sin foto")
+            self.tree.set(item, "name", self.fit_name(self.results[item]["name"], name_width))
         while len(self.photo_cache) > max(THUMBNAIL_CACHE_SIZE, len(visible)):
             self.photo_cache.popitem(last=False)
+
+    def fit_name(self, name: str, width: int) -> str:
+        measure = self.catalog_font.measure
+        if measure(name) <= width:
+            return name
+        ellipsis = "…"
+        prefixes = range(len(name))
+        end = bisect_right(prefixes, width, key=lambda length: measure(name[:length] + ellipsis)) - 1
+        return name[:end].rstrip() + ellipsis if end >= 0 else ""
 
     def make_photo(self, blob: bytes | None):
         image = read_photo(blob)
         if image is None:
             return None
-        image.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE), Image.Resampling.LANCZOS)
-        tile = Image.new("RGBA", (THUMBNAIL_SIZE, THUMBNAIL_SIZE))
-        tile.paste(image, ((THUMBNAIL_SIZE - image.width) // 2, (THUMBNAIL_SIZE - image.height) // 2))
+        side = self.thumbnail_size
+        scale = side / max(image.size)
+        size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
+        image = image.resize(size, Image.Resampling.LANCZOS)
+        tile = Image.new("RGBA", (side, side))
+        tile.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
         return ImageTk.PhotoImage(tile, master=self.root)
 
     def open_labels(self):
@@ -366,7 +396,7 @@ class CounterWindow:
 
     def stop_scheduling(self, event):
         if event.widget is self.root:
-            for callback in (self.sync_timer, self.sync_poll, self.photo_refresh):
+            for callback in (self.sync_timer, self.sync_poll, self.visible_refresh):
                 if callback is not None:
                     self.root.after_cancel(callback)
 
