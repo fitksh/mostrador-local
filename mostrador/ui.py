@@ -27,7 +27,7 @@ from mostrador.update_panel import UpdatePanel
 from mostrador.updates import UpdateError, installed_version
 
 
-THUMBNAIL_SIZE = 256
+THUMBNAIL_SIZE = 288
 PHOTO_COLUMN_PADDING = 24
 PHOTO_ROW_PADDING = 12
 THUMBNAIL_CACHE_SIZE = 96
@@ -63,7 +63,6 @@ class CounterWindow:
         width = min(1000, root.winfo_screenwidth() - 40)
         height = min(655, root.winfo_screenheight() - 90)
         root.geometry(f"{width}x{height}")
-        root.attributes("-fullscreen", True)
 
         style = ttk.Style(root)
         self.catalog_font = font.Font(root=root, family="Segoe UI", size=11)
@@ -134,8 +133,6 @@ class CounterWindow:
         ttk.Separator(frame).grid(row=4, sticky="ew", pady=(8, 0))
         self.status = ttk.Label(frame, padding=(0, 6, 0, 0))
         self.status.grid(row=5, sticky="w")
-        self.screen_button = ttk.Button(frame, text="Salir de pantalla completa", command=self.toggle_fullscreen)
-        self.screen_button.grid(row=5, sticky="e", pady=(3, 0))
         sync_area = ttk.Frame(frame)
         sync_area.grid(row=6, sticky="ew")
         self.sync_status = ttk.Label(sync_area, wraplength=425)
@@ -153,24 +150,12 @@ class CounterWindow:
 
         self.query.trace_add("write", self.refresh)
         root.bind("<Control-f>", self.focus_search)
-        root.bind("<F11>", self.toggle_fullscreen)
-        root.bind("<Escape>", self.escape)
+        root.bind("<Escape>", self.clear_search)
         self.search.bind("<Down>", self.focus_results)
         self.refresh()
         self.search.focus_set()
         self.sync_timer = root.after_idle(self.scheduled_sync)
         root.bind("<Destroy>", self.stop_scheduling, add="+")
-
-    def toggle_fullscreen(self, _event=None):
-        fullscreen = not self.root.attributes("-fullscreen")
-        self.root.attributes("-fullscreen", fullscreen)
-        self.screen_button.configure(text="Salir de pantalla completa" if fullscreen else "Pantalla completa")
-        return "break"
-
-    def escape(self, event):
-        if self.root.attributes("-fullscreen"):
-            return self.toggle_fullscreen()
-        return self.clear_search(event)
 
     def install_update(self, installation, directory, release, version):
         title = f"Actualizar {APP_NAME}"

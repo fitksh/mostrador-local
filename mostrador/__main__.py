@@ -52,18 +52,19 @@ def run(installation, startup, recovered: bool) -> int:
             messagebox.showerror(APP_NAME, f"No se pudo abrir el catálogo local.\n\n{exc}", parent=root)
         root.destroy()
         return 1
-    if startup is None:
-        root.deiconify()
-    else:
-        def ready():
-            try:
+    def ready():
+        try:
+            if sys.platform == "win32":
+                root.state("zoomed")
+            else:
                 root.deiconify()
+            if startup is not None:
                 signal_startup(startup)
-            except (OSError, tk.TclError):
-                root.destroy()
+        except (OSError, tk.TclError):
+            root.destroy()
 
-        # Confirm on the Tk loop after the first catalog search, before idle jobs start.
-        root.after(0, ready)
+    # Show the window and confirm startup after the first catalog search, before idle jobs start.
+    root.after(0, ready)
     if installation is not None and recovered:
         root.after_idle(lambda: messagebox.showwarning(
             f"Actualización de {APP_NAME}",

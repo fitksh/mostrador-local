@@ -7,7 +7,7 @@ class PhotoGeometryTest(unittest.TestCase):
     def test_centers_when_columns_are_already_visible(self):
         self.assertEqual(
             photo_geometry((0, 0, 1920, 1032), (1513, 1743)),
-            (960, 760, 480, 120),
+            (1040, 820, 440, 90),
         )
 
     def test_shifts_left_to_keep_columns_visible(self):
@@ -35,4 +35,4 @@ class PhotoGeometryTest(unittest.TestCase):
         )
 
     def test_fits_the_height_of_a_netbook_screen(self):
-        self.assertEqual(photo_geometry((0, 0, 1024, 600), None), (960, 540, 32, 14))
+        self.assertEqual(photo_geometry((0, 0, 1024, 600), None), (996, 540, 14, 14))
