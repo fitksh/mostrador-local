@@ -5,11 +5,12 @@ from datetime import datetime, timezone
 from http.client import HTTPResponse
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from mostrador.arca import ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.credentials import CREDENTIAL_TARGET, CredentialError
+from mostrador.fiados import CUSTOMERS, FiadosClient
 
 
 class ArcaTest(unittest.TestCase):
@@ -45,7 +46,7 @@ class ArcaTest(unittest.TestCase):
             "permissions": ["read_credit"], "expires_at": datetime.now(timezone.utc).isoformat(),
             "cash_register_id": None, "active_cash_shift": None,
         }
-        with patch.object(client, "_request", side_effect=[
+        with patch.object(client, "request", side_effect=[
             dict(info, operator_token=token), info, dict(info, station_id=str(uuid4())),
         ]):
             session = client.login("operador", "contraseña")
@@ -69,3 +70,35 @@ class ArcaTest(unittest.TestCase):
             ArcaClient._read_response(response, 200)
         self.assertIs(error.exception.problem, ArcaProblem.AUTH)
         self.assertNotIn(secret, str(error.exception))
+
+    def test_fiados_recognizes_conflict_without_exposing_response_text(self):
+        response = Mock(status=409)
+        response.getheader.return_value = "application/json"
+        response.read.return_value = b'{"code":"customer_conflict","message":"private-data"}'
+        transport = Mock()
+        transport.request.side_effect = lambda *args, **kwargs: ArcaClient._read_response(
+            response, args[2], kwargs["errors"])
+        api = FiadosClient(transport, SimpleNamespace(token="operator"))
+        with self.assertRaises(ArcaError) as error:
+            api.create_customer({"operation_id": str(uuid4())})
+        self.assertIs(error.exception.problem, ArcaProblem.CUSTOMER_CONFLICT)
+        self.assertNotIn("private-data", str(error.exception))
+
+    def test_fiados_search_encodes_query_and_preserves_the_opaque_cursor(self):
+        transport = Mock()
+        transport.request.return_value = {"items": [], "next_cursor": None}
+        api = FiadosClient(transport, SimpleNamespace(token="operator"))
+        self.assertEqual(api.search("Díaz & Sur", "cursor/+?"), ([], None))
+        method, path, status = transport.request.call_args.args
+        self.assertEqual((method, path, status), ("GET", CUSTOMERS + "?q=D%C3%ADaz+%26+Sur&cursor=cursor%2F%2B%3F", 200))
+        self.assertEqual(transport.request.call_args.kwargs["operator_token"], "operator")
+
+    def test_fiados_rejects_a_receipt_for_a_different_command(self):
+        transport = Mock()
+        transport.request.return_value = {
+            "operation_id": str(uuid4()), "operation_type": "create_customer", "resource_id": 4,
+        }
+        api = FiadosClient(transport, SimpleNamespace(token="operator"))
+        with self.assertRaises(ArcaError) as error:
+            api.create_customer({"operation_id": str(uuid4())})
+        self.assertIs(error.exception.problem, ArcaProblem.RESPONSE)

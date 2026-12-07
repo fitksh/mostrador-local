@@ -1,4 +1,4 @@
-"""Client for the private ARCA DyS health and POS session endpoints."""
+"""HTTPS transport and sessions for the private ARCA DyS POS API."""
 
 import http.client
 import json
@@ -19,7 +19,8 @@ from mostrador.credentials import CredentialError, read_generic, write_generic
 
 ARCA_STATION_TARGET = f"Dulce y Salado/{APP_NAME}/arca-dys/puesto"
 ARCA_CA_FILENAME = "arca-dys-ca.crt"
-SESSION_PATH = "/api/mostral/pos/v1/session"
+POS_PREFIX = "/api/mostral/pos/v1/"
+SESSION_PATH = POS_PREFIX + "session"
 TIMEOUT = 5
 MAX_RESPONSE = 32 * 1024
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -34,6 +35,9 @@ class ArcaProblem(Enum):
     ROUTE = "La ruta privada no está disponible."
     SERVICE = "El servicio devolvió un error."
     RESPONSE = "El servidor devolvió una respuesta inesperada."
+    CUSTOMER_NOT_FOUND = "La cuenta ya no está disponible en Fiados."
+    CUSTOMER_CONFLICT = "Hay una posible coincidencia. Revisá las cuentas en Fiados web antes de darla de alta."
+    INVALID_REQUEST = "ARCA rechazó los datos. Revisá los campos o iniciá una nueva búsqueda."
 
 
 class ArcaError(ValueError):
@@ -150,30 +154,30 @@ class ArcaClient:
         self.ca_path = ca_path
 
     def check(self) -> None:
-        health = self._request("GET", "/health", 200)
+        health = self.request("GET", "/health", 200)
         if health.get("status") != "ok":
             raise ArcaError(ArcaProblem.RESPONSE)
 
     def login(self, operator: str, password: str) -> LoginSession:
-        record = self._request("POST", SESSION_PATH, 201, body={"username": operator, "password": password})
+        record = self.request("POST", SESSION_PATH, 201, body={"username": operator, "password": password})
         token = record.get("operator_token")
         if not isinstance(token, str) or not TOKEN.fullmatch(token):
             raise ArcaError(ArcaProblem.RESPONSE)
         return LoginSession(operator, SessionInfo.parse(record), token)
 
     def refresh(self, session: LoginSession) -> LoginSession:
-        info = SessionInfo.parse(self._request("GET", SESSION_PATH, 200, operator_token=session.token))
+        info = SessionInfo.parse(self.request("GET", SESSION_PATH, 200, operator_token=session.token))
         if (info.station_id, info.operator_id) != (session.info.station_id, session.info.operator_id):
             raise ArcaError(ArcaProblem.RESPONSE)
         return LoginSession(session.operator, info, session.token)
 
     def logout(self, session: LoginSession) -> None:
-        self._request("DELETE", SESSION_PATH, 204, operator_token=session.token)
+        self.request("DELETE", SESSION_PATH, 204, operator_token=session.token)
 
-    def _request(self, method, path, expected, *, body=None, operator_token=None):
+    def request(self, method, path, expected, *, body=None, operator_token=None, errors=None):
         url = urlsplit(self.station.origin)
         headers = {"Accept": "application/json"}
-        if path == SESSION_PATH:
+        if path.startswith(POS_PREFIX):
             headers["X-Mostral-Station-Token"] = self.station.token
         if operator_token is not None:
             headers["Authorization"] = f"Bearer {operator_token}"
@@ -198,7 +202,7 @@ class ArcaClient:
                 try:
                     conn.request(method, path, body=payload, headers=headers)
                     with conn.getresponse() as response:
-                        result = self._read_response(response, expected)
+                        result = self._read_response(response, expected, errors)
                 finally:
                     deadline.cancel()
                 if expired.is_set():
@@ -217,14 +221,23 @@ class ArcaClient:
             raise
 
     @staticmethod
-    def _read_response(response, expected):
-        if response.status != expected:
+    def _read_response(response, expected, errors=None):
+        statuses = (expected,) if isinstance(expected, int) else expected
+        if response.status not in statuses:
+            if errors and response.status in errors:
+                code, problem = errors[response.status]
+                if ArcaClient._read_json(response).get("code") == code:
+                    raise ArcaError(problem)
             problem = {
                 401: ArcaProblem.AUTH, 403: ArcaProblem.FORBIDDEN, 404: ArcaProblem.ROUTE,
             }.get(response.status, ArcaProblem.SERVICE if response.status >= 500 else ArcaProblem.RESPONSE)
             raise ArcaError(problem)
-        if expected == 204:
+        if response.status == 204:
             return None
+        return ArcaClient._read_json(response)
+
+    @staticmethod
+    def _read_json(response):
         if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise ArcaError(ArcaProblem.RESPONSE)
         try:

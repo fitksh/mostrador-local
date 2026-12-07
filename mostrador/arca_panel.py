@@ -4,10 +4,12 @@ import tkinter as tk
 from datetime import datetime, timezone
 from queue import Empty, SimpleQueue
 from threading import Thread
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.credentials import CredentialError
+from mostrador.entry_dialog import EntryDialog
+from mostrador.fiados_panel import FiadosWindow
 
 CHECK_INTERVAL_MS = 30_000
 
@@ -27,12 +29,14 @@ class ArcaPanel(ttk.Frame):
         self.session_notice = "Sin sesión"
         self.job = self.poll_timer = self.check_timer = None
         self.dialog = None
+        self.fiados = None
         self.editing = False
 
         self.summary = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         ttk.Label(self, textvariable=self.summary, wraplength=500).pack(side="left")
         ttk.Button(self, text="Sesión ARCA…", command=self.open_controls).pack(side="right")
+        ttk.Button(self, text="Fiados…", command=self.open_fiados).pack(side="right", padx=(0, 6))
         self.bind("<Destroy>", self.stop)
 
         try:
@@ -81,6 +85,11 @@ class ArcaPanel(ttk.Frame):
             button.grid(row=index // 2, column=index % 2, sticky="ew", padx=3, pady=3)
             self.buttons.append(button)
         self.render()
+
+    def open_fiados(self):
+        if self.fiados is None:
+            self.fiados = FiadosWindow(self)
+        self.fiados.show()
 
     def configure_station(self):
         if self.job is not None or self.session is not None:
@@ -168,7 +177,7 @@ class ArcaPanel(ttk.Frame):
             self.selected_shift_id = session.info.active_cash_shift.shift_id
             self.render()
 
-    def start(self, operation, accept=None):
+    def start(self, operation, accept=None, *, reject=None):
         result = self.job = SimpleQueue()
 
         def run():
@@ -182,15 +191,15 @@ class ArcaPanel(ttk.Frame):
                 result.put((outcome, None))
 
         Thread(target=run, name="mostral-arca", daemon=True).start()
-        self.poll_timer = self.after(75, self.poll, accept)
+        self.poll_timer = self.after(75, self.poll, accept, reject)
         self.render()
 
-    def poll(self, accept):
+    def poll(self, accept, reject):
         self.poll_timer = None
         try:
             outcome, problem = self.job.get_nowait()
         except Empty:
-            self.poll_timer = self.after(75, self.poll, accept)
+            self.poll_timer = self.after(75, self.poll, accept, reject)
             return
         self.job = None
         self.checked_at = datetime.now().astimezone()
@@ -198,7 +207,10 @@ class ArcaPanel(ttk.Frame):
             self.connection = "Disponible por conexión privada."
             if accept is not None:
                 accept(outcome)
-        else:
+        elif reject is None or problem not in (
+            ArcaProblem.FORBIDDEN, ArcaProblem.INVALID_REQUEST,
+            ArcaProblem.CUSTOMER_CONFLICT, ArcaProblem.CUSTOMER_NOT_FOUND,
+        ):
             self.connection = problem.value
             self.verified = False
             if problem is ArcaProblem.AUTH:
@@ -208,6 +220,8 @@ class ArcaPanel(ttk.Frame):
                     self.clear_session("Sesión vencida o revocada. Volvé a ingresar.")
                 elif accept is not None:
                     self.session_notice = "Ingreso rechazado. Revisá el puesto y el operador."
+        if problem is not None and reject is not None:
+            reject(problem)
         self.render()
 
     def scheduled_check(self):
@@ -250,6 +264,8 @@ class ArcaPanel(ttk.Frame):
         if shift:
             detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone():%d/%m/%Y %H:%M}\n"
         self.detail.set(detail + self.summary.get())
+        if self.fiados is not None:
+            self.fiados.render()
         if self.dialog is not None and self.dialog.winfo_exists():
             ready = self.job is None
             for button, enabled in zip(self.buttons, (
@@ -258,33 +274,6 @@ class ArcaPanel(ttk.Frame):
                 ready and shift is not None and self.selected_shift is None,
             )):
                 button.state(["!disabled" if enabled else "disabled"])
-
-
-class EntryDialog(simpledialog.Dialog):
-    def __init__(self, parent, title, fields, parse):
-        self.fields = fields
-        self.parse = parse
-        super().__init__(parent, title)
-
-    def body(self, parent):
-        self.entries = []
-        for index, (label, value, masked) in enumerate(self.fields):
-            ttk.Label(parent, text=label).grid(row=index, column=0, sticky="w", padx=(0, 8))
-            entry = ttk.Entry(parent, width=45, show="*" if masked else "")
-            entry.insert(0, value)
-            entry.grid(row=index, column=1, sticky="ew", pady=3)
-            self.entries.append(entry)
-        return self.entries[0]
-
-    def validate(self):
-        try:
-            self.result = self.parse(*(entry.get() for entry in self.entries))
-        except CredentialError as error:
-            messagebox.showerror(self.title(), str(error), parent=self)
-            return False
-        for entry in self.entries:
-            entry.delete(0, "end")
-        return True
 
 
 def _login_fields(operator, password):

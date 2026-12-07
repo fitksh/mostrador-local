@@ -37,6 +37,14 @@ Con el perfil `aura-dulce-y-salado`, elegí **Pasar a catálogo de venta** y gua
 
 El origen privado de ARCA debe servir /health y /api/mostral/pos/v1/session. **Usar turno vigente** selecciona el turno que ARCA devuelve para el cajón asignado. Para abrir caja seguí la operatoria vigente. [Contrato de acceso de ARCA DyS](https://github.com/paezagustin/arca_dys/blob/20fd5ade9c097c2ba9d01c032e9d818bec74246b/docs/MOSTRAL_POS_ACCESO.md)
 
+## Consultar Fiados
+
+Con la sesión de ARCA iniciada, abrí **Fiados…** y buscá por nombre, alias o celular. Verificá el número de cuenta, el alias o el celular si aparecen homónimos. Seleccioná el resultado y pulsá **Abrir cuenta** para ver el saldo que devolvió ARCA y el historial.
+
+Después de un movimiento en Fiados web, usá **Actualizar cuenta**. Mostral oculta el saldo cuando pierde la verificación o pasan 30 segundos desde la consulta. Si se pierde la conexión, podés usar **Revisar ARCA** y volver a consultar al recuperarla.
+
+**Nueva persona…** requiere permiso de alta. Si ARCA encuentra una coincidencia, revisá la identidad en Fiados web. Para un alta sin respuesta, **Reintentar alta** reenvía el mismo comando mientras siga abierta la aplicación y vuelvas a usar el mismo puesto y operador. Si ya la cerraste, buscá a la persona antes de iniciar un alta. Los movimientos de deuda se gestionan en Fiados web.
+
 ## Etiquetas de góndola
 
 Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.
