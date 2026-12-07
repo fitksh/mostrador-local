@@ -2,18 +2,15 @@
 
 import sqlite3
 import tkinter as tk
-from decimal import Decimal
 from tkinter import simpledialog, ttk
 
-from mostrador.cart import MAX_UNITS, Cart, CartError, unit_line
+from mostrador.cart import MAX_UNITS, Cart, CartError, money, product_line
 from mostrador.catalog import SALE_UNITS, Catalog, format_price
+from mostrador.scale import ScaleError
+from mostrador.scale_panel import ScalePanel, weight_text
 
 
 FAVORITE_KEYS = range(5, 9)
-
-
-def money(amount: Decimal) -> str:
-    return f"${amount:,.2f}".translate(str.maketrans(",.", ".,"))
 
 
 def caption(name: str, presentation: str) -> str:
@@ -67,7 +64,7 @@ class CartWindow(tk.Toplevel):
         self.matches.bind("<Return>", self.add_selected)
         self.matches.bind("<Double-1>", self.double_click_match)
         self.lines = self.make_table(body, 1, (
-            ("product", "Renglón", 185, True, "w"), ("quantity", "Cant.", 58, False, "e"),
+            ("product", "Renglón", 185, True, "w"), ("quantity", "Cant.", 85, False, "e"),
             ("amount", "Importe", 105, False, "e"),
         ))
         self.lines.bind("<<TreeviewSelect>>", self.update_line_buttons)
@@ -86,8 +83,12 @@ class CartWindow(tk.Toplevel):
         self.undo_button = ttk.Button(controls, text="Deshacer", command=self.undo)
         self.undo_button.pack(side="left")
 
+        self.scale = ScalePanel(body, catalog.path.with_name("balanza.json"))
+        self.scale.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.bind("<Map>", self.map_scale)
+        self.bind("<Unmap>", self.unmap_scale)
         quick = ttk.LabelFrame(body, text="Venta rápida · F3", padding=8)
-        quick.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        quick.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         quick.columnconfigure(5, weight=1)
         ttk.Label(quick, text="Rubro").grid(row=0, column=0, padx=(0, 4))
         self.category = ttk.Combobox(quick, state="readonly", width=18, postcommand=self.refresh_categories)
@@ -103,14 +104,14 @@ class CartWindow(tk.Toplevel):
             entry.bind("<Return>", self.add_open)
         ttk.Button(quick, text="Agregar", command=self.add_open).grid(row=0, column=6)
         ttk.Label(body, textvariable=self.status, wraplength=670).grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0),
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0),
         )
         self.bind("<Control-f>", self.focus_search)
         self.bind("<Control-z>", self.undo)
         self.bind("<F3>", self.focus_open)
         for slot in FAVORITE_KEYS:
             self.bind(f"<F{slot}>", lambda _event, key=slot: self.add_favorite(key))
-        self.query.trace_add("write", self.refresh_search)
+        self.query.trace_add("write", self.search_changed)
         self.refresh_lines()
 
     @staticmethod
@@ -133,6 +134,20 @@ class CartWindow(tk.Toplevel):
         self.deiconify()
         self.lift()
         self.focus_search()
+
+    def map_scale(self, event):
+        if event.widget is self:
+            self.scale.start()
+
+    def unmap_scale(self, event):
+        if event.widget is self:
+            self.scale.stop()
+
+    def search_changed(self, *_args):
+        if self.query.get() and self.scale.product is not None:
+            self.scale.select_product(None)
+            self.status.set("")
+        self.refresh_search()
 
     def refresh_search(self, *_args, keep_selection=False):
         selected = self.matches.focus() if keep_selection else ""
@@ -168,6 +183,9 @@ class CartWindow(tk.Toplevel):
 
     def clear_search(self, _event=None):
         self.query.set("")
+        if self.scale.product is not None:
+            self.scale.select_product(None)
+            self.status.set("")
         return "break"
 
     def focus_results(self, _event=None):
@@ -177,6 +195,8 @@ class CartWindow(tk.Toplevel):
 
     def submit_search(self, _event=None):
         if not self.query.get().strip():
+            if self.scale.product is not None:
+                self.capture_weight()
             return "break"
         self.refresh_search(keep_selection=True)
         rows = list(self.results.values())
@@ -201,7 +221,14 @@ class CartWindow(tk.Toplevel):
             return self.add_selected()
 
     def add_product(self, row):
+        self.scale.select_product(None)
         try:
+            if row is not None and row["sale_mode"] == "weight":
+                line = product_line(row)
+                self.query.set("")
+                self.scale.select_product(line)
+                self.status.set("Prepará la pesada y pulsá Enter en Buscar para capturar.")
+                return self.focus_search()
             index = self.cart.add_product(row)
         except CartError as error:
             self.status.set(str(error))
@@ -210,6 +237,29 @@ class CartWindow(tk.Toplevel):
         else:
             self.added(index)
         return "break"
+
+    def capture_weight(self):
+        selected = self.scale.product
+        try:
+            current = product_line(self.catalog.sale_product(selected.product.id))
+            if current.product.sale_mode != "weight":
+                raise CartError("Cambió la forma de venta. Volvé a buscar el producto.")
+        except CartError as error:
+            self.scale.select_product(None)
+            self.status.set(str(error))
+            return
+        if current != selected:
+            self.scale.select_product(current)
+            self.status.set("Se actualizó la ficha. Revisá el precio y pulsá Enter.")
+            return
+        try:
+            grams = self.scale.current_grams()
+            index = self.cart.add_weight(current, grams)
+        except (CartError, ScaleError) as error:
+            self.status.set(str(error))
+            return
+        self.scale.mark_captured()
+        self.added(index)
 
     def added(self, index):
         self.refresh_lines(select=index)
@@ -233,6 +283,7 @@ class CartWindow(tk.Toplevel):
             self.category.set("")
 
     def focus_open(self, _event=None):
+        self.scale.select_product(None)
         self.refresh_categories()
         if self.category.current() < 0:
             self.category.focus_set()
@@ -241,6 +292,7 @@ class CartWindow(tk.Toplevel):
         return "break"
 
     def add_open(self, _event=None):
+        self.scale.select_product(None)
         index = self.category.current()
         category_id = self.category_ids[index] if 0 <= index < len(self.category_ids) else 0
         category_name = self.catalog.sale_categories().get(category_id, "")
@@ -283,7 +335,7 @@ class CartWindow(tk.Toplevel):
             return
         product_id = int(selection[0])
         try:
-            line = unit_line(self.catalog.sale_product(product_id))
+            line = product_line(self.catalog.sale_product(product_id))
             self.catalog.set_cart_favorite(slot, product_id)
         except CartError as error:
             self.status.set(str(error))
@@ -315,9 +367,10 @@ class CartWindow(tk.Toplevel):
         for index, line in enumerate(self.cart.lines):
             name = (caption(line.product.name, line.product.presentation) if line.product else
                     f"{line.category_name} · {line.description}" if line.description else line.category_name)
-            self.lines.insert("", "end", iid=str(index), values=(
-                name, line.quantity if line.product else "—", money(line.amount),
-            ))
+            quantity = line.quantity if line.product else "—"
+            if line.net_grams is not None:
+                quantity = weight_text(line.net_grams)
+            self.lines.insert("", "end", iid=str(index), values=(name, quantity, money(line.amount)))
         if self.cart.lines:
             item = str(min(previous if previous is not None else 0, len(self.cart.lines) - 1))
             self.lines.selection_set(item)
@@ -332,17 +385,21 @@ class CartWindow(tk.Toplevel):
 
     def update_line_buttons(self, _event=None):
         index = self.selected_line()
-        can_edit = index is not None and self.cart.lines[index].product is not None
+        line = self.cart.lines[index] if index is not None else None
+        can_edit = line is not None and line.product is not None and line.net_grams is None
         self.quantity_button.state(["!disabled"] if can_edit else ["disabled"])
         self.remove_button.state(["!disabled"] if index is not None else ["disabled"])
         self.undo_button.state(["!disabled"] if self.cart.history else ["disabled"])
 
     def edit_quantity(self, _event=None):
         index = self.selected_line()
-        if index is not None and self.cart.lines[index].product is not None:
+        line = self.cart.lines[index] if index is not None else None
+        if line is not None and line.net_grams is not None:
+            self.status.set("Para corregir el peso, quitá el renglón y volvé a pesar.")
+        elif line is not None and line.product is not None:
             quantity = simpledialog.askinteger(
                 "Cantidad", "Ingresá la cantidad de unidades:", parent=self,
-                initialvalue=self.cart.lines[index].quantity, minvalue=1, maxvalue=MAX_UNITS,
+                initialvalue=line.quantity, minvalue=1, maxvalue=MAX_UNITS,
             )
             self.lines.focus_set()
             if quantity is not None:

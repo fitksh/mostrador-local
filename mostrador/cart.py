@@ -7,6 +7,11 @@ from decimal import ROUND_HALF_UP, Decimal
 
 CENT = Decimal("0.01")
 MAX_UNITS = 999_999_999
+WEIGHT_BASE_GRAMS = {"100 gr": 100, "kg": 1000}
+
+
+def money(amount: Decimal) -> str:
+    return f"${amount:,.2f}".translate(str.maketrans(",.", ".,"))
 
 
 class CartError(ValueError):
@@ -20,6 +25,7 @@ class ProductSnapshot:
     presentation: str
     internal_code: str
     catalog_revision: str
+    sale_mode: str
 
 
 @dataclass(frozen=True)
@@ -31,13 +37,18 @@ class CartLine:
     reference_price: Decimal
     price_base: str | None
     quantity: int = 1
+    net_grams: int | None = None
 
     @property
     def amount(self) -> Decimal:
-        return (self.reference_price * self.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        if self.net_grams is None:
+            amount = self.reference_price * self.quantity
+        else:
+            amount = self.reference_price * self.net_grams / WEIGHT_BASE_GRAMS[self.price_base]
+        return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def unit_line(row) -> CartLine:
+def product_line(row) -> CartLine:
     if row is None:
         raise CartError("El producto ya no está en el catálogo.")
     if not row["active"]:
@@ -46,10 +57,11 @@ def unit_line(row) -> CartLine:
         raise CartError("El producto requiere un precio positivo en el catálogo.")
     if not row["sale_mode"] or not row["catalog_revision"]:
         raise CartError("Actualizá al catálogo de venta para agregar esta ficha.")
-    if row["sale_mode"] == "weight":
-        raise CartError("Este producto se vende por peso y requiere una pesada.")
+    if row["sale_mode"] == "weight" and row["sale_unit"] not in WEIGHT_BASE_GRAMS:
+        raise CartError("La ficha por peso requiere un precio por kg o por 100 g.")
     product = ProductSnapshot(
-        row["id"], row["name"], row["presentation"], row["internal_code"], row["catalog_revision"],
+        row["id"], row["name"], row["presentation"], row["internal_code"],
+        row["catalog_revision"], row["sale_mode"],
     )
     return CartLine(
         product, row["category_id"], row["category_name"], product.name,
@@ -67,12 +79,21 @@ class Cart:
         return sum((line.amount for line in self.lines), Decimal("0.00"))
 
     def add_product(self, row) -> int:
-        line = unit_line(row)
+        line = product_line(row)
+        if line.product.sale_mode == "weight":
+            raise CartError("Este producto se vende por peso y requiere una pesada.")
         for index, current in enumerate(self.lines):
             if line == replace(current, quantity=1):
                 self.set_quantity(index, current.quantity + 1)
                 return index
         return self._append(line)
+
+    def add_weight(self, line: CartLine, net_grams: int) -> int:
+        if line.product is None or line.product.sale_mode != "weight":
+            raise CartError("La ficha debe venderse por peso.")
+        if type(net_grams) is not int or net_grams <= 0:
+            raise CartError("El peso neto debe ser mayor que cero.")
+        return self._append(replace(line, net_grams=net_grams))
 
     def add_open(self, category_id: int, category_name: str, amount_text: str, description: str) -> int:
         if category_id <= 0 or not category_name.strip():
@@ -92,6 +113,8 @@ class Cart:
         line = self.lines[index]
         if line.product is None:
             raise CartError("La venta rápida se carga por importe.")
+        if line.net_grams is not None:
+            raise CartError("Para corregir el peso, quitá el renglón y volvé a pesar.")
         if type(quantity) is not int or not 1 <= quantity <= MAX_UNITS:
             raise CartError(f"Ingresá una cantidad entera entre 1 y {MAX_UNITS}.")
         if quantity != line.quantity:

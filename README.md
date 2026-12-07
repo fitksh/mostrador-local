@@ -49,11 +49,19 @@ Después de un movimiento en Fiados web, usá **Actualizar cuenta**. Mostral ocu
 
 Abrí **Carrito · F2**. Con el foco en **Buscar**, escaneá un código de barras con un lector configurado como teclado y sufijo Enter. También podés escribir el código interno o el PLU y pulsar Enter. Mostral respeta los ceros del código de barras y pide elegir una ficha cuando el mismo código tiene varias coincidencias. Para buscar por nombre o presentación, usá la flecha abajo y Enter sobre el resultado. `Ctrl+F` devuelve el foco a **Buscar**.
 
-Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisión del catálogo. Si volvés a cargar la misma ficha de la misma revisión, suma una unidad. **Cantidad…** o Enter sobre un renglón permite corregir unidades. **Quitar** o Supr elimina el renglón seleccionado y `Ctrl+Z` deshace cambios. Los productos vendidos por peso requieren una pesada.
+Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisión del catálogo. Si volvés a cargar la misma ficha vendida por unidad de la misma revisión, suma una unidad. **Cantidad…** o Enter sobre un renglón permite corregir unidades. **Quitar** o Supr elimina el renglón seleccionado y `Ctrl+Z` deshace cambios.
 
 En **Favoritos**, asigná la ficha seleccionada a una tecla entre `F5` y `F8`. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
 
 Con `F3` accedés a **Venta rápida**. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes. El carrito dura mientras Mostral esté abierto.
+
+### Vender por peso con Aura
+
+En el perfil del puesto, guardá `balanza.json` junto a `catalogo.sqlite3`, en `%LOCALAPPDATA%\Mostral\datos` o en el perfil anterior que indica esta guía. Escribí `{"puerto":"COM5"}` con el puerto de ese puesto y reiniciá Mostral. En la Aura seleccioná **P_PESO** por RS-232 con la pantalla normal. Hacé la tara en la balanza. Mostral consulta el peso neto a 9600 baudios, 8N2, con el comando de lectura `P`. [KRETZ-DOC-2](https://lific.dulceysalado.ar/KRETZ/pages/5)
+
+Buscá o escaneá la ficha a granel. **Balanza** muestra el peso, el precio por kg o por 100 g, el importe y el estado de la lectura. Con **Buscar** vacío, pulsá Enter cuando indique **Peso estable**. Mostral exige tres lecturas iguales consecutivas y una última lectura de hasta 750 ms. Retirá el producto y esperá **Plato en cero** para habilitar otra pesada, incluso del mismo peso. Para corregir una pesada, quitá el renglón, descargá la balanza y volvé a pesar. Escape cancela la selección para pesar. Los paquetes cerrados configurados por unidad se agregan con el escaneo habitual.
+
+En un perfil de prueba de TechPaez, usá `{"modo":"simulador"}` en `balanza.json`. Elegí el escenario en **Balanza · simulador** y volvé a **Buscar** con `Ctrl+F` para capturar con Enter. El simulador ofrece cero, 300 g, 2 kg, movimiento, trama incompleta, falta de respuesta y desconexión.
 
 ## Etiquetas de góndola
 

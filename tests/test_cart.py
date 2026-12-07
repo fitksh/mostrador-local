@@ -5,7 +5,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
-from mostrador.cart import Cart, CartError
+from mostrador.cart import Cart, CartError, product_line
 from mostrador.catalog import Catalog, make_snapshot
 from test_catalog import product, sales_product
 
@@ -96,6 +96,33 @@ class CartTest(unittest.TestCase):
         self.assertEqual(self.catalog.search("000123")[0]["id"], 10)
         with self.assertRaisesRegex(CartError, "catálogo de venta"):
             self.cart.add_product(self.catalog.sale_product(10))
+
+    def test_each_weighing_keeps_net_grams_reference_and_revision(self):
+        revision = self.load(
+            sales_product(1, sale_mode="weight", sale_unit="100 gr", price_ars=1800),
+            sales_product(2, sale_mode="weight", sale_unit="kg", price_ars=9000),
+            sales_product(3, sale_mode="weight", sale_unit="kg", price_ars=15),
+        )
+        per_100g, per_kg, small = (product_line(self.catalog.sale_product(i)) for i in (1, 2, 3))
+        self.cart.add_weight(per_100g, 300)
+        self.cart.add_weight(per_kg, 2000)
+        self.cart.add_weight(per_100g, 300)
+        self.cart.add_weight(small, 1)
+        self.assertEqual([line.net_grams for line in self.cart.lines], [300, 2000, 300, 1])
+        self.assertEqual([line.amount for line in self.cart.lines], list(map(Decimal, [
+            "5400.00", "18000.00", "5400.00", "0.02",
+        ])))
+        self.assertEqual(self.cart.lines[0].product.catalog_revision, revision)
+        self.assertEqual(self.cart.lines[0].reference_price, Decimal("1800"))
+        self.assertEqual(self.cart.lines[0].price_base, "100 gr")
+        with self.assertRaisesRegex(CartError, "corregir el peso"):
+            self.cart.set_quantity(0, 2)
+        with self.assertRaisesRegex(CartError, "mayor que cero"):
+            self.cart.add_weight(per_100g, 0)
+        self.cart.remove(0)
+        self.assertEqual(self.cart.total, Decimal("23400.02"))
+        self.cart.undo()
+        self.assertEqual(self.cart.total, Decimal("28800.02"))
 
     def test_open_amount_requires_active_category_and_positive_cents(self):
         self.load(sales_product(10))
