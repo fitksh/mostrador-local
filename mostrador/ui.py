@@ -13,6 +13,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME
 from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
@@ -136,17 +137,19 @@ class CounterWindow:
         self.status.grid(row=5, sticky="w")
         sync_area = ttk.Frame(frame)
         sync_area.grid(row=6, sticky="ew")
-        self.sync_status = ttk.Label(sync_area, wraplength=425)
+        self.sync_status = ttk.Label(sync_area, text="DYS · Pendiente de revisión.", wraplength=425)
         self.sync_status.pack(side="left")
         self.sync_button = ttk.Button(sync_area, text="Actualizar catálogo", command=self.start_sync)
         self.sync_button.pack(side="right")
         self.transition_button = ttk.Button(
             sync_area, text="Pasar a catálogo de venta…", command=self.prepare_profile,
         )
+        self.arca = ArcaPanel(frame, catalog.path.parent.parent)
+        self.arca.grid(row=7, sticky="ew", pady=(4, 0))
         install = None
         if installation and version:
             install = lambda release: self.install_update(installation, update_directory, release, version)
-        UpdatePanel(frame, update_directory, version, install=install).grid(row=7, sticky="ew")
+        UpdatePanel(frame, update_directory, version, install=install).grid(row=8, sticky="ew")
         self.revision = catalog.revision()
 
         self.query.trace_add("write", self.refresh)
@@ -413,7 +416,7 @@ class CounterWindow:
         result = self.sync_job = SimpleQueue()
         self.sync_button.state(["disabled"])
         self.transition_button.state(["disabled"])
-        self.sync_status.configure(text="Migrando catálogo de prueba…" if backup_path else "Consultando catálogo…")
+        self.sync_status.configure(text="DYS · Migrando catálogo…" if backup_path else "DYS · Consultando catálogo…")
 
         def run():
             try:
@@ -438,23 +441,25 @@ class CounterWindow:
         self.sync_job = None
         self.sync_button.state(["!disabled"])
         self.transition_button.state(["!disabled"])
+        checked = datetime.now().astimezone()
+        last_check = f" · revisión {checked:%d/%m %H:%M:%S}"
         if error:
             self.sync_failed = True
-            self.sync_status.configure(text=error)
+            self.sync_status.configure(text=f"DYS · Sin validar. {error}{last_check}")
             if backup_path:
                 messagebox.showerror("Cambio de perfil", error, parent=self.root)
         elif outcome is SyncResult.OTHER_PROFILE:
-            self.sync_status.configure(text="El catálogo de prueba se conserva localmente.")
+            self.sync_status.configure(text="DYS · Catálogo de prueba local.")
         elif outcome is SyncResult.BUSY:
-            self.sync_status.configure(text="Otra instancia de Mostral está sincronizando.")
+            self.sync_status.configure(text="DYS · Otra instancia está sincronizando.")
         else:
             self.last_verified = datetime.now(timezone.utc)
             self.sync_failed = False
             self.catalog_changed(background=True)
             if backup_path:
-                self.sync_status.configure(text=f"Catálogo de venta activo. Respaldo guardado en {backup_path}.")
+                self.sync_status.configure(text=f"DYS · Disponible{last_check}. Respaldo guardado en {backup_path}.")
             else:
-                self.sync_status.configure(text=f"Consulta confirmada a las {self.last_verified.astimezone():%H:%M}.")
+                self.sync_status.configure(text=f"DYS · Disponible por conexión privada{last_check}.")
         self.show_catalog_status()
 
     def prepare_profile(self):
@@ -508,7 +513,7 @@ class CounterWindow:
             self.last_verified = None
             self.sync_failed = False
             self.catalog_changed()
-            self.sync_status.configure(text="Catálogo restablecido desde el respaldo.")
+            self.sync_status.configure(text="DYS · Catálogo restablecido desde el respaldo local.")
 
     def focus_search(self, _event=None):
         self.search.focus_set()

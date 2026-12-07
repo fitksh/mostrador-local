@@ -28,6 +28,15 @@ Los precios sincronizados se usan en el buscador y las etiquetas. El PLU es opci
 
 Con el perfil `aura-dulce-y-salado`, elegí **Pasar a catálogo de venta** y guardá un respaldo nuevo. Mostral guarda el catálogo de prueba junto con su cola en el respaldo verificado y activa el catálogo de venta en el mismo puesto. El catálogo de venta inicia su propia cola. Para consultar el respaldo de prueba, usá un perfil de Windows aislado.
 
+## Conectar un puesto a ARCA DyS
+
+1. El administrador de ARCA DyS da de alta el puesto, aprovisiona a los operadores y asigna el cajón. Pedile el nombre, la dirección HTTPS privada y el token del puesto. Si usan una CA privada fuera del almacén de confianza de Windows, copiá su certificado público como %LOCALAPPDATA%\Mostral\arca-dys-ca.crt en la carpeta del perfil activo.
+2. Desde la cuenta de Windows del puesto, abrí **Sesión ARCA… → Configurar puesto…** e ingresá esos datos. Mostral guarda el token y la dirección juntos en **Administrador de credenciales → Credenciales de Windows** bajo Dulce y Salado/Mostral/arca-dys/puesto, separado de la credencial DYS.
+3. Elegí **Ingresar operador…** y usá el usuario y la contraseña asignados en ARCA DyS. Si aparece un turno abierto para el cajón del puesto, elegí **Usar turno vigente**. La contraseña y el token de la sesión se usan en memoria. Al abrir Mostral de nuevo, ingresá el operador. **Cerrar sesión** pide a ARCA revocar la sesión.
+4. Las filas **DYS** y **ARCA DyS** muestran por separado el resultado y la hora de revisión de cada servicio privado. Podés buscar en la última copia del catálogo durante una caída. Mostral revisa ARCA cada 30 segundos. Para revisar de inmediato, usá **Revisar ARCA**. Si la sesión vence o ARCA rechaza la credencial, ingresá otra vez con un operador habilitado. Para renovar el token del puesto, volvé a **Configurar puesto…**.
+
+El origen privado de ARCA debe servir /health y /api/mostral/pos/v1/session. **Usar turno vigente** selecciona el turno que ARCA devuelve para el cajón asignado. Para abrir caja seguí la operatoria vigente. [Contrato de acceso de ARCA DyS](https://github.com/paezagustin/arca_dys/blob/20fd5ade9c097c2ba9d01c032e9d818bec74246b/docs/MOSTRAL_POS_ACCESO.md)
+
 ## Etiquetas de góndola
 
 Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.
