@@ -13,6 +13,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from mostrador.aura_panel import AuraPanel
 from mostrador.branding import APP_NAME
 from mostrador.catalog import SALE_UNITS, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
@@ -81,7 +82,8 @@ class CounterWindow:
         actions.grid(row=0, sticky="e")
         ttk.Button(actions, text="Importar catálogo…", command=self.import_catalog).pack(side="left", padx=(0, 6))
         ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left")
+        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Balanza Aura…", command=self.open_aura).pack(side="left")
 
         searchbar = ttk.Frame(frame)
         searchbar.grid(row=1, sticky="ew", pady=(14, 3))
@@ -275,6 +277,16 @@ class CounterWindow:
         tile = Image.new("RGBA", (side, side))
         tile.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
         return ImageTk.PhotoImage(tile, master=self.root)
+
+    def open_aura(self):
+        if self.scale_clock.busy:
+            messagebox.showinfo(APP_NAME, "Esperá a que termine la sincronización del reloj.", parent=self.root)
+            return
+        AuraPanel(self.root, self.catalog, self.ca_path, self.refresh_after_aura)
+
+    def refresh_after_aura(self):
+        if self.catalog.revision() != self.revision:
+            self.catalog_changed(background=True)
 
     def open_labels(self):
         if self.labels is None or not self.labels.winfo_exists():

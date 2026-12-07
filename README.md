@@ -16,6 +16,15 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 
 Usá la misma cuenta de Windows al actualizar. Los puestos que ya tenían Mostrador Local conservan sus datos, canal y credenciales en el perfil existente. En esos puestos, usá `%LOCALAPPDATA%\Mostrador Local` para las rutas de datos de esta guía.
 
+## Actualizar los productos y precios de la Aura
+
+1. Guardá el cambio en Dulce y Salado. Si la ficha nueva se vende en la balanza, asociá su PLU en **Administración → Asociaciones de PLU**, perfil `aura-local`. La misma asociación sirve para las dos Aura.
+2. En cada netbook, con la balanza libre, seleccioná `DATOS` por RS-232 y volvé a la pantalla de pesaje. Abrí **Balanza Aura…** en Mostral. Confirmá el puerto del adaptador y el número protocolar de equipo. En los puestos verificados se usaron COM4 y COM5, ambos con equipo 01. Mostral usa el Java y JDataGate de la instalación local de iTegra.
+3. Elegí **Buscar diferencias**. Mostral consulta el catálogo vigente en la red local y lee la memoria completa de esa Aura. Compará los importes y los nombres de la vista previa. En **Para revisar** figuran fichas sin PLU o con datos incompatibles. El precio de un producto pesable vendido por 100 g se convierte a precio por kg.
+4. Elegí las filas y pulsá **Aplicar cambios seleccionados**. Mostral vuelve a leer la Aura y conserva ese respaldo antes de enviar los cambios. Verificá el resultado de la relectura. Si se corta la conexión, volvé a **Buscar diferencias** para retomar las filas que faltan. Finalmente, volvé al modo de venta habitual y comprobá un PLU en el visor.
+
+Mostral conserva las abreviaturas que encuentra en la primera lectura y programa el nombre cuando cambia en el catálogo. Los retiros de fichas que el programa ya reconoció se pueden seleccionar para revisión y aplicación. Si aparece un PLU sin correspondencia en la primera lectura, cotejalo con el responsable antes de retirarlo. Las lecturas, los respaldos y el registro de cambios están en `datos\balanzas` del perfil de Windows, junto al catálogo. Cada puesto verifica su propia balanza.
+
 ## Sincronizar el reloj de la balanza
 
 Usá **Sincronizar fecha y hora de la balanza** si falla la tarea de inicio de Windows. Confirmá que la Aura esté libre y fuera de una venta, en la pantalla de pesaje y en modo `DATOS` por RS-232. Mostral ejecuta el comando local de Kretz una vez y muestra si la balanza confirmó el cambio.
