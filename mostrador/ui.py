@@ -4,7 +4,7 @@ import sqlite3
 import tkinter as tk
 from bisect import bisect_right
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from math import ceil
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -14,14 +14,12 @@ from tkinter import filedialog, font, messagebox, ttk
 from PIL import Image, ImageTk
 
 from mostrador.branding import APP_NAME
-from mostrador.catalog import SALE_UNITS, Catalog, CatalogError, format_price
+from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
 from mostrador.install_update import launch_update
 from mostrador.labels import LabelWindow
 from mostrador.photos import PhotoWindow, read_photo
-from mostrador.sync import (
-    CA_FILENAME, PROFILE, SYNC_INTERVAL_MS, TEST_PROFILE, SyncError, SyncResult, prepare_transition, sync_catalog,
-)
+from mostrador.sync import CA_FILENAME, SYNC_INTERVAL_MS, SyncError, SyncResult, sync_catalog
 from mostrador.update_panel import UpdatePanel
 from mostrador.updates import UpdateError, installed_version
 
@@ -32,6 +30,7 @@ PHOTO_ROW_PADDING = 12
 THUMBNAIL_CACHE_SIZE = 96
 NAME_CELL_PADDING = 10
 CHECKED, UNCHECKED, UNAVAILABLE = "☑", "☐", "—"
+STALE_AFTER = timedelta(hours=24)
 
 
 class CounterWindow:
@@ -51,6 +50,8 @@ class CounterWindow:
         self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
+        self.last_verified = None
+        self.sync_failed = False
         self.ca_path = catalog.path.parent / CA_FILENAME
         root.title(APP_NAME)
         if root.tk.call("tk", "windowingsystem") == "win32":
@@ -80,6 +81,7 @@ class CounterWindow:
         actions.grid(row=0, sticky="e")
         ttk.Button(actions, text="Importar catálogo…", command=self.import_catalog).pack(side="left", padx=(0, 6))
         ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Restaurar catálogo…", command=self.restore_catalog).pack(side="left", padx=(0, 6))
         ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left")
 
         searchbar = ttk.Frame(frame)
@@ -105,7 +107,7 @@ class CounterWindow:
             ("name", "Producto", 60, True, "w"),
             ("price", "Precio minorista", 114, False, "e"),
             ("unit", "Unidad", 62, False, "w"),
-            ("plu", "PLU", 54, False, "center"),
+            ("plu", "PLU", 84, False, "center"),
             ("state", "Estado", 60, False, "w"),
             ("labels", "Etiquetas", 74, False, "center"),
         )
@@ -136,8 +138,10 @@ class CounterWindow:
         sync_area.grid(row=6, sticky="ew")
         self.sync_status = ttk.Label(sync_area, wraplength=425)
         self.sync_status.pack(side="left")
+        self.sync_button = ttk.Button(sync_area, text="Actualizar catálogo", command=self.start_sync)
+        self.sync_button.pack(side="right")
         self.transition_button = ttk.Button(
-            sync_area, text="Preparar cambio a aura-local…", command=self.prepare_profile,
+            sync_area, text="Pasar a catálogo de venta…", command=self.prepare_profile,
         )
         install = None
         if installation and version:
@@ -188,7 +192,8 @@ class CounterWindow:
         for item, row in self.results.items():
             self.tree.insert("", "end", iid=item, values=(
                 row["name"], format_price(row["price_ars"]), SALE_UNITS[row["sale_unit"]],
-                row["plu"] or "Sin PLU", "" if row["active"] else "Inactivo", self.checkbox_value(row),
+                row["legacy_plu_codes"] or row["plu"] or "Sin PLU",
+                "" if row["active"] else "Inactivo", self.checkbox_value(row),
             ), tags=() if row["active"] else ("inactive",))
         first = selected[0] if selected and selected[0] in self.results else next(iter(self.results), None)
         if first:
@@ -197,16 +202,23 @@ class CounterWindow:
         self.tree.yview_moveto(scroll)
         self.queue_visible_rows()
         self.update_mark_buttons()
-        if self.revision:
-            date = datetime.fromisoformat(self.revision.generated_at).astimezone()
-            catalog_name = "Muestra de prueba" if self.revision.profile == "aura-muestra" else "Catálogo"
-            self.status.configure(text=f"{len(self.results)} resultados · {catalog_name} del {date:%d/%m/%Y a las %H:%M} · {self.revision.revision[:8]}")
-        else:
-            self.status.configure(text="Esperando catálogo. También podés importar un archivo.")
-        if self.revision and self.revision.profile == TEST_PROFILE:
+        self.show_catalog_status()
+        if self.revision and not self.revision.is_sales and self.revision.profile == TEST_PROFILE:
             self.transition_button.pack(side="right", padx=(8, 0))
         else:
             self.transition_button.pack_forget()
+
+    def show_catalog_status(self):
+        if self.revision:
+            date = datetime.fromisoformat(self.revision.generated_at).astimezone()
+            name = "Catálogo de venta" if self.revision.is_sales else f"Catálogo {self.revision.profile}"
+            status = (f"{len(self.results)} resultados · {name} v{self.revision.schema_version} "
+                      f"· {self.revision.revision[:8]} · actualizado {date:%d/%m/%Y %H:%M}")
+            if self.sync_failed or datetime.now(timezone.utc) - (self.last_verified or date) >= STALE_AFTER:
+                status += " · Datos posiblemente antiguos"
+            self.status.configure(text=status)
+        else:
+            self.status.configure(text="Esperando catálogo. También podés importar un archivo.")
 
     def results_scrolled(self, first, last):
         self.scroll.set(first, last)
@@ -355,6 +367,8 @@ class CounterWindow:
         self.unmark_button.state(["!disabled"] if CHECKED in values else ["disabled"])
 
     def import_catalog(self):
+        if self.sync_job is not None:
+            return
         selected = filedialog.askopenfilename(
             parent=self.root, title=f"Elegir catálogo de {APP_NAME}",
             filetypes=[("Catálogo JSON", "*.json"), ("Todos los archivos", "*.*")],
@@ -366,6 +380,8 @@ class CounterWindow:
         except (OSError, CatalogError, sqlite3.Error) as exc:
             messagebox.showerror("Importar catálogo", f"{exc}\n\nLa copia anterior sigue disponible.", parent=self.root)
         else:
+            if applied:
+                self.last_verified = None
             self.catalog_changed()
             text = "Se guardó el catálogo en esta computadora." if applied else "El catálogo ya está actualizado."
             messagebox.showinfo("Importar catálogo", text, parent=self.root)
@@ -382,11 +398,7 @@ class CounterWindow:
                 self.labels.refresh()
 
     def scheduled_sync(self):
-        if self.revision and self.revision.profile != PROFILE:
-            if self.sync_job is None:
-                self.sync_status.configure(text="Sincronización disponible para el perfil aura-local.")
-        else:
-            self.start_sync()
+        self.start_sync()
         self.sync_timer = self.root.after(SYNC_INTERVAL_MS, self.scheduled_sync)
 
     def stop_scheduling(self, event):
@@ -399,15 +411,13 @@ class CounterWindow:
         if self.sync_job is not None:
             return
         result = self.sync_job = SimpleQueue()
+        self.sync_button.state(["disabled"])
         self.transition_button.state(["disabled"])
-        self.sync_status.configure(text="Preparando cambio de perfil…" if backup_path else "Consultando catálogo…")
+        self.sync_status.configure(text="Migrando catálogo de prueba…" if backup_path else "Consultando catálogo…")
 
         def run():
             try:
-                outcome = (
-                    prepare_transition(self.catalog, self.ca_path, backup_path)
-                    if backup_path else sync_catalog(self.catalog, self.ca_path)
-                )
+                outcome = sync_catalog(self.catalog, self.ca_path, test_backup=backup_path)
             except (CatalogError, CredentialError, SyncError) as exc:
                 result.put((None, str(exc)))
             except Exception:
@@ -426,36 +436,32 @@ class CounterWindow:
             self.sync_poll = self.root.after(100, self.poll_sync, backup_path)
             return
         self.sync_job = None
+        self.sync_button.state(["!disabled"])
         self.transition_button.state(["!disabled"])
         if error:
+            self.sync_failed = True
             self.sync_status.configure(text=error)
             if backup_path:
                 messagebox.showerror("Cambio de perfil", error, parent=self.root)
-        elif backup_path:
-            self.sync_status.configure(text="Base aura-local preparada.")
-            messagebox.showinfo(
-                "Cambio de perfil",
-                f"Respaldo verificado\n{backup_path}\n\n"
-                f"Base aura-local preparada\n{outcome}\n\n"
-                "Cerrá todas las ventanas de Mostral. Renombrá el catálogo vigente para archivarlo "
-                "y activá el archivo preparado como catalogo.sqlite3 en la misma carpeta. "
-                "Volvé a abrir Mostral y probá la búsqueda y las fotos.",
-                parent=self.root,
-            )
         elif outcome is SyncResult.OTHER_PROFILE:
-            self.sync_status.configure(text="Sincronización disponible para el perfil aura-local.")
+            self.sync_status.configure(text="El catálogo de prueba se conserva localmente.")
         elif outcome is SyncResult.BUSY:
             self.sync_status.configure(text="Otra instancia de Mostral está sincronizando.")
         else:
+            self.last_verified = datetime.now(timezone.utc)
+            self.sync_failed = False
             self.catalog_changed(background=True)
-            self.sync_status.configure(text="Catálogo sincronizado.")
+            if backup_path:
+                self.sync_status.configure(text=f"Catálogo de venta activo. Respaldo guardado en {backup_path}.")
+            else:
+                self.sync_status.configure(text=f"Consulta confirmada a las {self.last_verified.astimezone():%H:%M}.")
+        self.show_catalog_status()
 
     def prepare_profile(self):
         confirmed = messagebox.askokcancel(
-            "Preparar cambio de perfil",
-            "Se verificará un respaldo del catálogo de prueba y su cola. "
-            "La nueva base aura-local empezará con su propia cola. "
-            "Podrás activarla después de cerrar Mostral.",
+            "Pasar a catálogo de venta",
+            "Se guardará un respaldo verificado del catálogo de prueba con su cola de etiquetas. "
+            "El catálogo de venta empezará con una cola vacía.",
             parent=self.root,
         )
         if confirmed:
@@ -477,11 +483,32 @@ class CounterWindow:
         selected = self.choose_backup()
         if selected:
             try:
-                self.catalog.backup(Path(selected))
+                self.catalog.backup(Path(selected), verify=True)
             except (OSError, CatalogError, sqlite3.Error) as exc:
                 messagebox.showerror("Guardar respaldo", str(exc), parent=self.root)
             else:
                 messagebox.showinfo("Guardar respaldo", "Respaldo guardado.", parent=self.root)
+
+    def restore_catalog(self):
+        if self.sync_job is not None:
+            return
+        source = filedialog.askopenfilename(
+            parent=self.root, title="Elegir respaldo de Mostral", filetypes=[("Base de SQLite", "*.sqlite3")],
+        )
+        if not source or not messagebox.askokcancel(
+            "Restaurar catálogo", "Se cargarán las fichas y fotos del respaldo. "
+            "Se conservarán las etiquetas y los demás datos guardados en el puesto.", parent=self.root,
+        ):
+            return
+        try:
+            self.catalog.restore_catalog(Path(source))
+        except (OSError, CatalogError, sqlite3.Error) as exc:
+            messagebox.showerror("Restaurar catálogo", f"{exc}\n\nLa copia anterior sigue disponible.", parent=self.root)
+        else:
+            self.last_verified = None
+            self.sync_failed = False
+            self.catalog_changed()
+            self.sync_status.configure(text="Catálogo restablecido desde el respaldo.")
 
     def focus_search(self, _event=None):
         self.search.focus_set()

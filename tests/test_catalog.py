@@ -5,7 +5,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from mostrador.catalog import Catalog, CatalogError, make_snapshot
+from mostrador.catalog import LEGACY_PROFILE, Catalog, CatalogError, make_snapshot
 
 
 def product(product_id, **fields):
@@ -14,6 +14,28 @@ def product(product_id, **fields):
         "sale_unit": "unidad", "price_ars": 1250, "barcode": "000123", "plu": product_id,
         "active": True, "category_active": True, **fields,
     }
+
+
+def sales_product(product_id, **fields):
+    row = product(product_id)
+    del row["plu"]
+    return {
+        **row, "internal_code": f"DYS-{product_id:06d}", "is_web_visible": True,
+        "sale_mode": "unit", "category": {"id": 1, "name": "Prueba"},
+        "legacy_plu_codes": [product_id], "thumbnail_png": None, **fields,
+    }
+
+
+def use_previous_schema(db, version):
+    with closing(db.connect()) as conn, conn:
+        conn.executescript(f"""
+            DROP TABLE legacy_plu;
+            DROP TABLE sales_product;
+            ALTER TABLE revision DROP COLUMN schema_version;
+            PRAGMA user_version = {version};
+        """)
+        if version == 1:
+            conn.execute("DROP TABLE label_queue")
 
 
 class CatalogTest(unittest.TestCase):
@@ -155,14 +177,63 @@ class CatalogTest(unittest.TestCase):
         self.write([product(42)])
         self.db.import_file(self.file)
         previous = self.db.revision()
-        with closing(self.db.connect()) as conn, conn:
-            conn.executescript("DROP TABLE label_queue; PRAGMA user_version = 1;")
+        use_previous_schema(self.db, 1)
         restored = Catalog(self.db.path)
         self.assertEqual(restored.revision(), previous)
         self.assertFalse(restored.labels())
         with closing(sqlite3.connect(self.root / "catalogo-antes-etiquetas.sqlite3")) as backup:
             self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(backup.execute("SELECT revision FROM revision").fetchone()[0], previous.revision)
+
+    def test_sales_fields_keep_shared_plu_barcodes_and_block_unpriced_or_inactive_rows(self):
+        self.write([
+            sales_product(42, legacy_plu_codes=[7, 42], is_web_visible=False, price_ars=1250),
+            sales_product(43, legacy_plu_codes=[7], barcode="000007", price_ars=None),
+            sales_product(44, legacy_plu_codes=[], category_active=False, barcode="000044"),
+            sales_product(45, legacy_plu_codes=[], sale_mode="weight", sale_unit="100 gr",
+                          barcode="000045", name="Sésamo"),
+        ], profile=None)
+        self.db.import_file(self.file)
+        rows = self.db.search("000007")
+        self.assertEqual([row["id"] for row in rows], [43, 42])
+        self.assertIsNone(rows[0]["price_ars"])
+        self.assertFalse(rows[0]["sale_eligible"])
+        self.assertTrue(rows[1]["sale_eligible"])
+        self.assertFalse(rows[1]["is_web_visible"])
+        self.assertEqual(rows[1]["legacy_plu_codes"], "7, 42")
+        self.assertEqual(rows[1]["internal_code"], "DYS-000042")
+        self.assertEqual([row["id"] for row in self.db.search("42")], [42])
+        self.assertFalse(self.db.search("000044")[0]["sale_eligible"])
+        self.assertNotIn(44, [row["id"] for row in self.db.search("")])
+        self.assertEqual(self.db.search("sesamo")[0]["sale_mode"], "weight")
+
+    def test_restore_recovers_catalog_without_rolling_back_local_data_or_labels(self):
+        self.write([product(42)], profile=LEGACY_PROFILE)
+        self.db.import_file(self.file)
+        self.db.add_label(42)
+        use_previous_schema(self.db, 2)
+        self.db = Catalog(self.db.path)
+        backup = self.root / "catalogo-antes-catalogo-venta.sqlite3"
+        original = backup.read_bytes()
+        self.assertEqual(self.db.revision().profile, LEGACY_PROFILE)
+        self.assertEqual(self.db.labels()[0]["copies"], 1)
+        self.write([sales_product(42, price_ars=1600)], profile=None)
+        self.db.import_file(self.file)
+        self.db.set_label_copies(42, 4)
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+            conn.execute("CREATE TABLE sales (id INTEGER PRIMARY KEY)")
+            conn.execute("INSERT INTO orders VALUES (17)")
+            conn.execute("INSERT INTO sales VALUES (18)")
+        self.db.restore_catalog(backup)
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(self.db.revision().profile, LEGACY_PROFILE)
+        self.assertEqual(self.db.search("000123")[0]["price_ars"], 1250)
+        self.assertEqual(self.db.labels()[0]["copies"], 4)
+        with closing(self.db.connect()) as conn:
+            self.assertEqual(conn.execute("SELECT id FROM orders").fetchone()[0], 17)
+            self.assertEqual(conn.execute("SELECT id FROM sales").fetchone()[0], 18)
+            self.assertEqual(conn.execute("SELECT count(*) FROM legacy_plu").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from mostrador.catalog import Catalog, CatalogError, make_snapshot
+from mostrador.catalog import LEGACY_PROFILE, SALES_PROFILE, TEST_PROFILE, Catalog, CatalogError, make_snapshot
 from mostrador.sync import (
-    HOST, PORT, PROFILE, RESOURCE, SOCKET_TIMEOUT, TEST_PROFILE, SyncError, SyncResult, sync_catalog, prepare_transition,
+    HOST, PORT, RESOURCE, SOCKET_TIMEOUT, SyncError, SyncResult, sync_catalog,
 )
-from test_catalog import product
+from test_catalog import product as legacy_product, sales_product as product, use_previous_schema
 
 
 def png(color):
@@ -47,7 +47,7 @@ class SyncTest(unittest.TestCase):
         self.client = client
         self.connection = client.return_value
 
-    def snapshot(self, *rows, hour=20, profile=PROFILE):
+    def snapshot(self, *rows, hour=20, profile=None):
         return make_snapshot(profile, f"2026-11-30T{hour:02}:00:00-03:00", list(rows))
 
     def respond(self, status, *, snapshot=None, body=b"", headers=None, revision_tag=None, length=True):
@@ -91,6 +91,9 @@ class SyncTest(unittest.TestCase):
         self.assertIs(self.sync(), SyncResult.CURRENT)
         self.assertEqual(self.connection.request.call_args.kwargs["headers"]["If-None-Match"], tag(first))
         self.assertEqual(self.db.path.read_bytes(), before)
+        self.respond(200, snapshot=first)
+        self.assertIs(self.sync(), SyncResult.CURRENT)
+        self.assertEqual(self.db.path.read_bytes(), before)
 
     def test_changed_prices_additions_removals_and_photos_update_the_queue(self):
         old_photo, new_photo = png("red"), png("blue")
@@ -103,7 +106,7 @@ class SyncTest(unittest.TestCase):
 
         second = self.snapshot(
             product(42, price_ars=1700), product(44, thumbnail_png=photo(new_photo)),
-            product(45, category_active=False), product(46), hour=21,
+            product(45, category_active=False, legacy_plu_codes=[]), product(46), hour=21,
         )
         self.connection.connect.side_effect = ConnectionError("red desconectada")
         with self.assertRaises(SyncError):
@@ -115,11 +118,13 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.db.revision().revision, second["revision"])
         self.assertEqual(self.db.thumbnail(44), new_photo)
         self.assertFalse(self.db.search("43"))
-        self.assertFalse(self.db.search("45")[0]["active"])
+        self.assertFalse(next(row for row in self.db.search("Chia") if row["id"] == 45)["active"])
         queue = {row["id"]: row for row in self.db.labels()}
         self.assertEqual(queue.keys(), {42, 46})
         self.assertEqual((queue[42]["price_ars"], queue[42]["previous_price_ars"], queue[42]["copies"]), (1700, 1250, 3))
         self.assertEqual(queue[46]["reason"], "Alta o reactivación")
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT copies FROM label_queue WHERE product_id = 45").fetchone()[0], 1)
 
     def test_http_tls_and_invalid_snapshots_preserve_sqlite(self):
         first = self.snapshot(product(42, thumbnail_png=photo(png("red"))))
@@ -142,6 +147,9 @@ class SyncTest(unittest.TestCase):
             (200, {"snapshot": changed, "headers": {"Content-Length": "4000"}}, SyncError),
             (200, {"snapshot": changed, "headers": {"Content-Length": str(32 * 1024 * 1024 + 1)}}, SyncError),
             (200, {"snapshot": wrong_profile}, CatalogError),
+            (200, {"snapshot": self.snapshot(product(42, legacy_plu_codes=[42, 42]), hour=21)}, CatalogError),
+            (200, {"snapshot": self.snapshot(product(42, sale_mode=None), hour=21)}, CatalogError),
+            (200, {"snapshot": self.snapshot(product(42, category_active=False), hour=21)}, CatalogError),
             (200, {"snapshot": self.snapshot(product(42, price_ars=1700), hour=19)}, CatalogError),
         ]
         for status, values, error in cases:
@@ -192,8 +200,56 @@ class SyncTest(unittest.TestCase):
         self.assertIs(self.sync(), SyncResult.CURRENT)
         self.assertEqual(self.connection.request.call_args.kwargs["headers"]["If-None-Match"], tag(first))
 
-    def test_explicit_transition_separates_profiles_and_can_be_reverted(self):
-        legacy = self.snapshot(product(42), profile=TEST_PROFILE)
+    def test_aura_local_migrates_in_place_after_offline_start_and_failed_commit(self):
+        old_photo = png("red")
+        legacy = self.snapshot(legacy_product(42, thumbnail_png=photo(old_photo)), profile=LEGACY_PROFILE)
+        manual = self.root / "aura-local.json"
+        manual.write_text(json.dumps(legacy), encoding="utf-8")
+        self.db.import_file(manual)
+        self.db.add_label(42)
+        self.db.set_label_copies(42, 5)
+        use_previous_schema(self.db, 2)
+        self.db = Catalog(self.db.path)
+        with closing(self.db.connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE orders (id INTEGER PRIMARY KEY);
+                INSERT INTO orders VALUES (17);
+                CREATE TABLE sales (id INTEGER PRIMARY KEY);
+                INSERT INTO sales VALUES (18);
+                CREATE TRIGGER fail_import BEFORE INSERT ON sales_product
+                BEGIN SELECT RAISE(ABORT, 'interrupted import'); END;
+            """)
+        self.connection.connect.side_effect = ConnectionError("red desconectada")
+        before = self.db.path.read_bytes()
+        with self.assertRaises(SyncError):
+            self.sync()
+        self.assertEqual(self.db.path.read_bytes(), before)
+        self.assertEqual(self.db.thumbnail(42), old_photo)
+        self.assertEqual(self.db.search("000123")[0]["id"], 42)
+
+        self.connection.connect.side_effect = None
+        new_photo = png("blue")
+        sales = self.snapshot(product(42, price_ars=1700, thumbnail_png=photo(new_photo)))
+        self.respond(200, snapshot=sales)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sync()
+        self.assertNotIn("If-None-Match", self.connection.request.call_args.kwargs["headers"])
+        self.assertEqual(self.db.path.read_bytes(), before)
+        with closing(self.db.connect()) as db, db:
+            db.execute("DROP TRIGGER fail_import")
+        self.respond(200, snapshot=sales)
+        self.assertIs(self.sync(), SyncResult.UPDATED)
+        self.assertEqual(self.db.revision().profile, SALES_PROFILE)
+        self.assertEqual(self.db.revision().revision, sales["revision"])
+        self.assertEqual(self.db.thumbnail(42), new_photo)
+        label = self.db.labels()[0]
+        self.assertEqual((label["id"], label["copies"], label["previous_price_ars"]), (42, 5, 1250))
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT id FROM orders").fetchone()[0], 17)
+            self.assertEqual(db.execute("SELECT id FROM sales").fetchone()[0], 18)
+
+    def test_explicit_transition_archives_test_labels_and_keeps_operational_tables(self):
+        legacy = self.snapshot(legacy_product(42), profile=TEST_PROFILE)
         manual = self.root / "legacy.json"
         manual.write_text(json.dumps(legacy), encoding="utf-8")
         self.db.import_file(manual)
@@ -206,25 +262,22 @@ class SyncTest(unittest.TestCase):
         backup_path = self.root / "respaldo.sqlite3"
         image = png("red")
         production = self.snapshot(product(12, barcode="000987", thumbnail_png=photo(image)))
+        with closing(self.db.connect()) as db, db:
+            db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO orders VALUES (17)")
         self.respond(200, snapshot=production)
-        staged = prepare_transition(self.db, self.ca, backup_path)
-        self.assertEqual(self.db.path.read_bytes(), before)
+        self.assertIs(sync_catalog(self.db, self.ca, test_backup=backup_path), SyncResult.UPDATED)
         self.assertEqual(Catalog(backup_path).revision().revision, legacy["revision"])
         self.assertEqual(Catalog(backup_path).labels()[0]["copies"], 5)
-
-        self.db.path.rename(self.root / "archivo-prueba.sqlite3")
-        staged.rename(self.db.path)
         reopened = Catalog(self.db.path)
-        self.assertEqual(reopened.revision().profile, PROFILE)
+        self.assertEqual(reopened.revision().profile, SALES_PROFILE)
         self.assertEqual(reopened.search("000987")[0]["id"], 12)
         self.assertEqual(reopened.thumbnail(12), image)
         self.assertFalse(reopened.labels())
-
-        self.db.path.rename(self.root / "archivo-produccion.sqlite3")
-        backup_path.rename(self.db.path)
-        restored = Catalog(self.db.path)
-        self.assertEqual(restored.revision().revision, legacy["revision"])
-        self.assertEqual(restored.labels()[0]["copies"], 5)
+        with closing(reopened.connect()) as db:
+            self.assertEqual(db.execute("SELECT id FROM orders").fetchone()[0], 17)
+        with self.assertRaises(CatalogError):
+            self.db.restore_catalog(backup_path)
 
     @unittest.skipUnless(sys.platform == "win32", "Bloqueo de archivo de Windows")
     def test_second_attempt_in_the_same_data_directory_is_skipped(self):

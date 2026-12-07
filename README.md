@@ -9,10 +9,10 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 ## Uso
 
 1. Instalá Mostral desde el instalador de Windows x64 y abrilo desde Inicio. La ventana se abre maximizada, con los botones de Windows para minimizar, restaurar y cerrar.
-2. La aplicación abre la última copia válida y busca actualizaciones en segundo plano al iniciar y cada 10 minutos. También podés usar **Importar catálogo** con un JSON del mismo perfil. La barra inferior muestra la revisión activa y el estado de la sincronización.
-3. Buscá por nombre, presentación, PLU o código de barras. La primera columna muestra la foto local junto a los datos de cada resultado. Usá `Ctrl+F` para volver a buscar y la flecha abajo para ir a los resultados. `Esc` limpia la consulta. Las fichas inactivas se identifican al buscarlas.
+2. Mostral abre la última copia válida y consulta el catálogo de venta al iniciar, cada 10 minutos y al pulsar **Actualizar catálogo**. Para trabajar sin red también podés usar **Importar catálogo** con un JSON completo. La barra inferior muestra el esquema, la revisión y la fecha del catálogo. Advierte si falla la consulta o han pasado 24 horas desde la última validación o actualización.
+3. Buscá por nombre, presentación, PLU o código de barras. Los códigos de barras conservan los ceros iniciales. La búsqueda devuelve todas las fichas que comparten un PLU y muestra las fichas inactivas con su estado. **Precio pendiente** indica que la ficha carece de un precio apto para venta automática. Usá `Ctrl+F` para volver a buscar y la flecha abajo para ir a los resultados. `Esc` limpia la consulta.
    Hacé clic en una foto para abrirla. Usá **Acercar**, **Alejar** o la rueda del mouse para cambiar el zoom y **Ajustar** para volver a ver la foto completa. La vista usa la foto guardada en el catálogo local y funciona sin conexión.
-4. Usá **Guardar respaldo** y elegí un archivo nuevo. Para restaurarlo, cerrá la aplicación, guardá una copia del archivo vigente y colocá el respaldo como `%LOCALAPPDATA%\Mostral\datos\catalogo.sqlite3`. Volvé a abrir la app y comprobá la fecha y revisión.
+4. Usá **Guardar respaldo** y elegí un archivo nuevo. Para recuperar las fichas, los precios y las fotos, elegí **Restaurar catálogo** y seleccioná un respaldo de una revisión compatible. Mostral actualiza las tablas del catálogo y conserva la cola de etiquetas y los datos operativos actuales. Comprobá la fecha y revisión en la barra inferior.
 
 Usá la misma cuenta de Windows al actualizar. Los puestos que ya tenían Mostrador Local conservan sus datos, canal y credenciales en el perfil existente. En esos puestos, usá `%LOCALAPPDATA%\Mostrador Local` para las rutas de datos de esta guía.
 
@@ -22,13 +22,11 @@ Los precios sincronizados se usan en el buscador y las etiquetas. El PLU es opci
 
 1. Con la cuenta de Windows del mostrador, copiá la CA pública entregada por el administrador como `%LOCALAPPDATA%\Mostral\datos\mostrador-ca.crt`. Si la carpeta todavía no existe, abrí Mostral una vez para crearla. La aplicación comprueba la huella SHA-256 DER publicada en [MOST-DOC-4](https://lific.dulceysalado.ar/MOST/pages/15) y usa esa CA para validar el certificado del servidor LAN.
 2. Abrí **Administrador de credenciales → Credenciales de Windows → Agregar una credencial genérica**. En **Dirección** poné `Dulce y Salado/Mostral/aura-local`, en **Usuario** el identificador del puesto (por ejemplo, `netbook-01`) y en **Contraseña** el token entregado por el canal privado, sin el prefijo `Bearer`.
-3. Abrí Mostral conectado a la LAN del local. Comprobá que la barra inferior muestre **Catálogo sincronizado**. Si hay una copia `aura-local`, seguirá disponible durante la descarga o ante fallos. Para ensayar sin red, cerrá la aplicación, desconectá la LAN, volvé a abrir y verificá una búsqueda y una foto. Al reconectar, la siguiente consulta se hará en el intervalo habitual o al volver a abrir la aplicación.
+3. Abrí Mostral conectado a la LAN del local. Comprobá que la barra inferior muestre **Catálogo de venta v2** y la hora de confirmación. Los perfiles `aura-local` pasan a v2 al recibir una instantánea válida. La migración guarda `datos\catalogo-antes-catalogo-venta.sqlite3` antes de modificar la base y conserva la cola del puesto. Si la red falla, Mostral sigue mostrando la última copia válida con sus fotos. Al volver la conexión podés pulsar **Actualizar catálogo**.
 
-### Pasar de la base de prueba a `aura-local`
+### Pasar de la base de prueba al catálogo de venta
 
-1. Con el perfil `aura-dulce-y-salado` y acceso a la LAN, elegí **Preparar cambio a aura-local** y confirmá. Elegí un archivo de respaldo nuevo fuera de la carpeta de datos. Mostral verifica la integridad, la revisión y la cola del respaldo, y descarga el catálogo en un SQLite nuevo dentro de la carpeta de datos.
-2. Copiá la ruta del archivo preparado que muestra el aviso. Cerrá todas las ventanas de Mostral. En la carpeta de datos, renombrá `catalogo.sqlite3` como `catalogo-prueba-archivado.sqlite3` (elegí otro nombre si existe). Renombrá el archivo preparado como `catalogo.sqlite3`.
-3. Abrí Mostral y verificá la revisión, una búsqueda por código de barras y una foto. Probá también sin red. La base nueva inicia su propia cola. Para revertir el cambio, cerrá Mostral, archivá la base `aura-local` con otro nombre y copiá el respaldo verificado como `catalogo.sqlite3`.
+Con el perfil `aura-dulce-y-salado`, elegí **Pasar a catálogo de venta** y guardá un respaldo nuevo. Mostral guarda el catálogo de prueba junto con su cola en el respaldo verificado y activa el catálogo de venta en el mismo puesto. El catálogo de venta inicia su propia cola. Para consultar el respaldo de prueba, usá un perfil de Windows aislado.
 
 ## Etiquetas de góndola
 
@@ -95,7 +93,7 @@ Al confirmar, Mostral vuelve a verificar el instalador y guarda una copia compro
 
 Si la versión nueva abre con errores o el proceso se interrumpe, cerrá Mostral y verificá que el instalador haya terminado. Consultá `actualizacion.log` en la carpeta de instalación, por defecto `%LOCALAPPDATA%\Programs\Mostral`. Si hay una `app-anterior`, archivá `app` cuando exista y renombrá `app-anterior` a `app`. También podés reinstalar el instalador aprobado anterior. Abrí Mostral y verificá su versión, la búsqueda, las fotos y la cola.
 
-Si la versión nueva cambió el esquema y la anterior no puede leerlo, con Mostral cerrado aplicá el procedimiento de restauración de **Uso** con el respaldo de `actualizaciones\respaldos` guardado antes del cambio. Conservá el archivo activo para recuperar movimientos posteriores al respaldo.
+Si la versión anterior requiere su esquema original, conservá el archivo activo y probá la versión anterior con el respaldo previo en un perfil de Windows aislado. Para recuperar sólo el catálogo en la versión actual, usá **Restaurar catálogo**.
 
 Se usa NSIS para mantener la instalación por usuario. El [canal de producción](https://fitksh.github.io/mostrador-local/estable/latest.json) sirve el instalador y su índice firmado por HTTPS. La aplicación usa la clave pública Ed25519 incorporada y verifica la firma, la versión estable, Windows x64, el tamaño y SHA-256. El [canal anterior](https://fitksh.github.io/mostrador-local/latest.json) ofrece la 0.5.7 a los puestos que todavía usan esa configuración.
 
@@ -138,6 +136,6 @@ El entorno `mostral-produccion` admite solo `main`. `MOSTRAL_SIGNING_KEY` guarda
 
 ## Archivo de intercambio
 
-El exportador debe producir una instantánea completa y revisada para un perfil. `make_snapshot(profile, generated_at, products)` en `mostrador/catalog.py` calcula la revisión SHA-256 sobre esquema, perfil y fichas, ordenadas por ID. La fecha lleva zona horaria. Las fichas incluyen `id` de Django, `name`, `presentation`, `sale_unit`, `price_ars`, `barcode`, `plu`, `active` y `category_active`. Un `null` en `price_ars` indica precio pendiente. `plu` puede ser `null` y debe ser único dentro del perfil si está asignado. `thumbnail_png` es opcional y acepta un PNG base64 de hasta 320 × 320 píxeles y 96 KiB.
+Mostral lee `/api/internal/mostrador/v2/catalog/` con la CA y la credencial del puesto. La revisión SHA-256 del contrato de DYS cubre el esquema y las fichas ordenadas por ID. Cada ficha incluye un ID estable, código interno, estado, visibilidad web, modalidad, unidad base del precio y referencias opcionales de PLU. Un `null` en `price_ars` indica precio pendiente. Para las etiquetas con varios PLU, Mostral toma la primera referencia en orden numérico.
 
-El importador valida recuento, huella y fichas antes de guardar. Una revisión idéntica conserva la copia actual. Para actualizarla se requiere una revisión posterior del mismo perfil. Si la importación se interrumpe, SQLite conserva la última revisión válida. Guardá catálogos y datos operativos fuera del repositorio.
+El importador valida recuento, huella y fichas antes de escribir. En la sincronización valida también el ETag. Los siguientes cambios se aplican en una transacción SQLite. Las importaciones manuales v1 siguen disponibles para las copias antiguas del mismo perfil. Guardá catálogos y datos operativos fuera del repositorio.

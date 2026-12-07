@@ -13,15 +13,13 @@ from enum import Enum, auto
 from pathlib import Path
 from threading import Event, Timer
 
-from mostrador.catalog import MAX_FILE_BYTES, Catalog
+from mostrador.catalog import LEGACY_PROFILE, MAX_FILE_BYTES, SALES_SCHEMA, TEST_PROFILE, Catalog
 from mostrador.credentials import read_bearer
 
 
 HOST = "192.168.0.80"
 PORT = 8444
-PROFILE = "aura-local"
-TEST_PROFILE = "aura-dulce-y-salado"
-RESOURCE = f"/api/internal/mostrador/v1/catalog/{PROFILE}/"
+RESOURCE = "/api/internal/mostrador/v2/catalog/"
 CA_FILENAME = "mostrador-ca.crt"
 CA_SHA256 = "2a803552e68a8cb0f2ed4c9675aad70a2e608d90fe7201d0c0e72fb081388451"
 SOCKET_TIMEOUT = 15
@@ -144,37 +142,21 @@ def _sync_lock(directory: Path):
             yield True
 
 
-def sync_catalog(catalog: Catalog, ca_path: Path) -> SyncResult:
+def sync_catalog(catalog: Catalog, ca_path: Path, *, test_backup: Path | None = None) -> SyncResult:
     with _sync_lock(catalog.path.parent) as acquired:
         if not acquired:
             return SyncResult.BUSY
         current = catalog.revision()
-        if current is not None and current.profile != PROFILE:
+        if test_backup is not None and (current is None or current.is_sales or current.profile != TEST_PROFILE):
+            raise SyncError(f"El cambio de perfil requiere una base {TEST_PROFILE}.")
+        if current and not current.is_sales and current.profile != LEGACY_PROFILE and test_backup is None:
             return SyncResult.OTHER_PROFILE
-        etag = f'W/"{current.revision}"' if current is not None else None
+        etag = f'W/"{current.revision}"' if current and current.is_sales else None
         with tempfile.TemporaryDirectory(prefix="mostral-catalogo-", ignore_cleanup_errors=True) as directory:
             path = Path(directory) / "catalogo.json"
             revision = _download(ca_path, etag, path)
             if revision is None:
-                return SyncResult.CURRENT
-            catalog.import_file(path, expected_profile=PROFILE, expected_revision=revision)
-        # import_file returns after its transaction closes, even for identical content.
-        return SyncResult.UPDATED
-
-
-def prepare_transition(catalog: Catalog, ca_path: Path, backup_path: Path) -> Path:
-    current = catalog.revision()
-    if current is None or current.profile != TEST_PROFILE:
-        raise SyncError(f"El cambio de perfil requiere una base {TEST_PROFILE}.")
-    catalog.backup(backup_path, verify=True)
-    with tempfile.NamedTemporaryFile(
-        prefix="catalogo-aura-local-", suffix=".sqlite3", dir=catalog.path.parent, delete=False,
-    ) as file:
-        path = Path(file.name)
-    try:
-        if sync_catalog(Catalog(path), ca_path) is not SyncResult.UPDATED:
-            raise SyncError("No se pudo preparar la base nueva. Volvé a intentar.")
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-    return path
+                latest = catalog.revision()
+                return SyncResult.CURRENT if latest and latest.is_sales and latest.revision == current.revision else SyncResult.BUSY
+            applied = catalog.import_file(path, expected_schema=SALES_SCHEMA, expected_revision=revision, test_backup=test_backup)
+        return SyncResult.UPDATED if applied else SyncResult.CURRENT
