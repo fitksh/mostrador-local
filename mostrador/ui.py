@@ -13,14 +13,12 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from mostrador.aura_panel import AuraPanel
 from mostrador.branding import APP_NAME
 from mostrador.catalog import SALE_UNITS, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
 from mostrador.install_update import launch_update
 from mostrador.labels import LabelWindow
 from mostrador.photos import PhotoWindow, read_photo
-from mostrador.scale_clock import PROFILE_NAME as SCALE_CLOCK_PROFILE, ScaleClockPanel
 from mostrador.sync import (
     CA_FILENAME, PROFILE, SYNC_INTERVAL_MS, TEST_PROFILE, SyncError, SyncResult, prepare_transition, sync_catalog,
 )
@@ -82,8 +80,7 @@ class CounterWindow:
         actions.grid(row=0, sticky="e")
         ttk.Button(actions, text="Importar catálogo…", command=self.import_catalog).pack(side="left", padx=(0, 6))
         ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Balanza Aura…", command=self.open_aura).pack(side="left")
+        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left")
 
         searchbar = ttk.Frame(frame)
         searchbar.grid(row=1, sticky="ew", pady=(14, 3))
@@ -145,9 +142,7 @@ class CounterWindow:
         install = None
         if installation and version:
             install = lambda release: self.install_update(installation, update_directory, release, version)
-        self.scale_clock = ScaleClockPanel(frame, catalog.path.parent / SCALE_CLOCK_PROFILE)
-        self.scale_clock.grid(row=7, sticky="ew")
-        UpdatePanel(frame, update_directory, version, install=install).grid(row=8, sticky="ew")
+        UpdatePanel(frame, update_directory, version, install=install).grid(row=7, sticky="ew")
         self.revision = catalog.revision()
 
         self.query.trace_add("write", self.refresh)
@@ -170,10 +165,6 @@ class CounterWindow:
             return
         if self.sync_job is not None:
             messagebox.showinfo(title, "Esperá a que termine la operación del catálogo y volvé a intentar.",
-                                parent=self.root)
-            return
-        if self.scale_clock.busy:
-            messagebox.showinfo(title, "Esperá a que termine la sincronización de la balanza.",
                                 parent=self.root)
             return
         try:
@@ -277,16 +268,6 @@ class CounterWindow:
         tile = Image.new("RGBA", (side, side))
         tile.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
         return ImageTk.PhotoImage(tile, master=self.root)
-
-    def open_aura(self):
-        if self.scale_clock.busy:
-            messagebox.showinfo(APP_NAME, "Esperá a que termine la sincronización del reloj.", parent=self.root)
-            return
-        AuraPanel(self.root, self.catalog, self.ca_path, self.refresh_after_aura)
-
-    def refresh_after_aura(self):
-        if self.catalog.revision() != self.revision:
-            self.catalog_changed(background=True)
 
     def open_labels(self):
         if self.labels is None or not self.labels.winfo_exists():
