@@ -31,6 +31,7 @@ def use_previous_schema(db, version):
         conn.executescript(f"""
             DROP TABLE legacy_plu;
             DROP TABLE sales_product;
+            DROP TABLE cart_favorite;
             ALTER TABLE revision DROP COLUMN schema_version;
             PRAGMA user_version = {version};
         """)

@@ -15,6 +15,7 @@ from PIL import Image, ImageTk
 
 from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME
+from mostrador.cart_window import CartWindow
 from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
 from mostrador.install_update import launch_update
@@ -48,6 +49,7 @@ class CounterWindow:
         self.photo_window = None
         self.marked = set()
         self.labels = None
+        self.cart_window = None
         self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
@@ -92,6 +94,7 @@ class CounterWindow:
         self.query = tk.StringVar()
         self.search = ttk.Entry(searchbar, textvariable=self.query, font=("Segoe UI", 13))
         self.search.grid(row=0, column=1, sticky="ew", ipady=3)
+        ttk.Button(searchbar, text="Carrito · F2", command=self.open_cart).grid(row=0, column=2, padx=(8, 0))
         filters = ttk.Frame(frame)
         filters.grid(row=2, sticky="ew", pady=(0, 8))
         ttk.Label(filters, text="Nombre, presentación, PLU o código de barras").pack(side="left")
@@ -154,6 +157,7 @@ class CounterWindow:
 
         self.query.trace_add("write", self.refresh)
         root.bind("<Control-f>", self.focus_search)
+        root.bind("<F2>", self.open_cart)
         root.bind("<Escape>", self.clear_search)
         self.search.bind("<Down>", self.focus_results)
         self.refresh()
@@ -399,6 +403,9 @@ class CounterWindow:
             self.refresh(keep_selection=background)
             if self.labels is not None and self.labels.winfo_exists():
                 self.labels.refresh()
+            if self.cart_window is not None and self.cart_window.winfo_viewable():
+                self.cart_window.refresh_search(keep_selection=True)
+                self.cart_window.refresh_categories()
 
     def scheduled_sync(self):
         self.start_sync()
@@ -514,6 +521,12 @@ class CounterWindow:
             self.sync_failed = False
             self.catalog_changed()
             self.sync_status.configure(text="DYS · Catálogo restablecido desde el respaldo local.")
+
+    def open_cart(self, _event=None):
+        if self.cart_window is None:
+            self.cart_window = CartWindow(self.root, self.catalog)
+        self.cart_window.show()
+        return "break"
 
     def focus_search(self, _event=None):
         self.search.focus_set()

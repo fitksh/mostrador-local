@@ -1,0 +1,114 @@
+"""Carrito en memoria y datos de catálogo fijados al agregar."""
+
+import re
+from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
+
+
+CENT = Decimal("0.01")
+MAX_UNITS = 999_999_999
+
+
+class CartError(ValueError):
+    """Una operación sobre el carrito no es válida."""
+
+
+@dataclass(frozen=True)
+class ProductSnapshot:
+    id: int
+    name: str
+    presentation: str
+    internal_code: str
+    catalog_revision: str
+
+
+@dataclass(frozen=True)
+class CartLine:
+    product: ProductSnapshot | None
+    category_id: int
+    category_name: str
+    description: str
+    reference_price: Decimal
+    price_base: str | None
+    quantity: int = 1
+
+    @property
+    def amount(self) -> Decimal:
+        return (self.reference_price * self.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def unit_line(row) -> CartLine:
+    if row is None:
+        raise CartError("El producto ya no está en el catálogo.")
+    if not row["active"]:
+        raise CartError("El producto o su rubro está inactivo.")
+    if row["price_ars"] is None or row["price_ars"] <= 0:
+        raise CartError("El producto requiere un precio positivo en el catálogo.")
+    if not row["sale_mode"] or not row["catalog_revision"]:
+        raise CartError("Actualizá al catálogo de venta para agregar esta ficha.")
+    if row["sale_mode"] == "weight":
+        raise CartError("Este producto se vende por peso y requiere una pesada.")
+    product = ProductSnapshot(
+        row["id"], row["name"], row["presentation"], row["internal_code"], row["catalog_revision"],
+    )
+    return CartLine(
+        product, row["category_id"], row["category_name"], product.name,
+        Decimal(row["price_ars"]), row["sale_unit"],
+    )
+
+
+class Cart:
+    def __init__(self):
+        self.lines: tuple[CartLine, ...] = ()
+        self.history: list[tuple[CartLine, ...]] = []
+
+    @property
+    def total(self) -> Decimal:
+        return sum((line.amount for line in self.lines), Decimal("0.00"))
+
+    def add_product(self, row) -> int:
+        line = unit_line(row)
+        for index, current in enumerate(self.lines):
+            if line == replace(current, quantity=1):
+                self.set_quantity(index, current.quantity + 1)
+                return index
+        return self._append(line)
+
+    def add_open(self, category_id: int, category_name: str, amount_text: str, description: str) -> int:
+        if category_id <= 0 or not category_name.strip():
+            raise CartError("Elegí un rubro activo para la venta rápida.")
+        amount_text = amount_text.strip()
+        if not re.fullmatch(r"[0-9]{1,16}(?:[,.][0-9]{1,2})?", amount_text):
+            raise CartError("Ingresá un importe positivo con hasta dos decimales y sin miles.")
+        amount = Decimal(amount_text.replace(",", "."))
+        if amount <= 0:
+            raise CartError("Ingresá un importe mayor que cero.")
+        description = description.strip()
+        if len(description) > 200:
+            raise CartError("La descripción admite hasta 200 caracteres.")
+        return self._append(CartLine(None, category_id, category_name, description, amount, None))
+
+    def set_quantity(self, index: int, quantity: int) -> None:
+        line = self.lines[index]
+        if line.product is None:
+            raise CartError("La venta rápida se carga por importe.")
+        if type(quantity) is not int or not 1 <= quantity <= MAX_UNITS:
+            raise CartError(f"Ingresá una cantidad entera entre 1 y {MAX_UNITS}.")
+        if quantity != line.quantity:
+            self._save(self.lines[:index] + (replace(line, quantity=quantity),) + self.lines[index + 1:])
+
+    def remove(self, index: int) -> None:
+        self._save(self.lines[:index] + self.lines[index + 1:])
+
+    def undo(self) -> None:
+        if self.history:
+            self.lines = self.history.pop()
+
+    def _append(self, line: CartLine) -> int:
+        index = len(self.lines)
+        self._save(self.lines + (line,))
+        return index
+
+    def _save(self, lines: tuple[CartLine, ...]) -> None:
+        self.history.append(self.lines)
+        self.lines = lines

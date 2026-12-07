@@ -45,6 +45,16 @@ Después de un movimiento en Fiados web, usá **Actualizar cuenta**. Mostral ocu
 
 **Nueva persona…** requiere permiso de alta. Si ARCA encuentra una coincidencia, revisá la identidad en Fiados web. Para un alta sin respuesta, **Reintentar alta** reenvía el mismo comando mientras siga abierta la aplicación y vuelvas a usar el mismo puesto y operador. Si ya la cerraste, buscá a la persona antes de iniciar un alta. Los movimientos de deuda se gestionan en Fiados web.
 
+## Armar el carrito
+
+Abrí **Carrito · F2**. Con el foco en **Buscar**, escaneá un código de barras con un lector configurado como teclado y sufijo Enter. También podés escribir el código interno o el PLU y pulsar Enter. Mostral respeta los ceros del código de barras y pide elegir una ficha cuando el mismo código tiene varias coincidencias. Para buscar por nombre o presentación, usá la flecha abajo y Enter sobre el resultado. `Ctrl+F` devuelve el foco a **Buscar**.
+
+Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisión del catálogo. Si volvés a cargar la misma ficha de la misma revisión, suma una unidad. **Cantidad…** o Enter sobre un renglón permite corregir unidades. **Quitar** o Supr elimina el renglón seleccionado y `Ctrl+Z` deshace cambios. Los productos vendidos por peso requieren una pesada.
+
+En **Favoritos**, asigná la ficha seleccionada a una tecla entre `F5` y `F8`. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
+
+Con `F3` accedés a **Venta rápida**. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes. El carrito dura mientras Mostral esté abierto.
+
 ## Etiquetas de góndola
 
 Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.

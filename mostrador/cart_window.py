@@ -1,0 +1,367 @@
+"""Pantalla de armado del carrito para teclado y lector con sufijo Enter."""
+
+import sqlite3
+import tkinter as tk
+from decimal import Decimal
+from tkinter import simpledialog, ttk
+
+from mostrador.cart import MAX_UNITS, Cart, CartError, unit_line
+from mostrador.catalog import SALE_UNITS, Catalog, format_price
+
+
+FAVORITE_KEYS = range(5, 9)
+
+
+def money(amount: Decimal) -> str:
+    return f"${amount:,.2f}".translate(str.maketrans(",.", ".,"))
+
+
+def caption(name: str, presentation: str) -> str:
+    return f"{name} · {presentation}" if presentation and presentation != name else name
+
+
+class CartWindow(tk.Toplevel):
+    def __init__(self, parent: tk.Tk, catalog: Catalog):
+        super().__init__(parent)
+        self.withdraw()
+        self.title("Carrito · Mostral")
+        self.transient(parent)
+        self.minsize(700, 390)
+        self.geometry(f"{min(960, self.winfo_screenwidth() - 48)}x{min(500, self.winfo_screenheight() - 85)}")
+        self.protocol("WM_DELETE_WINDOW", self.withdraw)
+        self.catalog = catalog
+        self.cart = Cart()
+        self.query = tk.StringVar(self)
+        self.detail = tk.StringVar(self)
+        self.status = tk.StringVar(self)
+        self.total = tk.StringVar(self)
+        self.amount = tk.StringVar(self)
+        self.description = tk.StringVar(self)
+        self.results = {}
+        self.category_ids = []
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure((0, 1), weight=1, uniform="cart")
+        body.rowconfigure(1, weight=1)
+
+        searchbar = ttk.Frame(body)
+        searchbar.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(searchbar, text="Buscar").pack(side="left", padx=(0, 6))
+        self.search = ttk.Entry(searchbar, textvariable=self.query)
+        self.search.pack(side="left", fill="x", expand=True)
+        self.search.bind("<Return>", self.submit_search)
+        self.search.bind("<Down>", self.focus_results)
+        self.search.bind("<Escape>", self.clear_search)
+        self.favorite_button = ttk.Menubutton(searchbar, text="Favoritos")
+        self.favorite_button.pack(side="left", padx=(6, 0))
+        self.favorite_menu = tk.Menu(self.favorite_button, tearoff=False, postcommand=self.fill_favorites)
+        self.favorite_button.configure(menu=self.favorite_menu)
+        ttk.Label(body, text="Total $0,00", textvariable=self.total, font=("Segoe UI", 16, "bold")).grid(
+            row=0, column=1, sticky="e", pady=(0, 6),
+        )
+        self.matches = self.make_table(body, 0, (
+            ("product", "Producto", 215, True, "w"), ("price", "Precio / base", 110, False, "e"),
+        ))
+        self.matches.bind("<<TreeviewSelect>>", self.show_match)
+        self.matches.bind("<Return>", self.add_selected)
+        self.matches.bind("<Double-1>", self.double_click_match)
+        self.lines = self.make_table(body, 1, (
+            ("product", "Renglón", 185, True, "w"), ("quantity", "Cant.", 58, False, "e"),
+            ("amount", "Importe", 105, False, "e"),
+        ))
+        self.lines.bind("<<TreeviewSelect>>", self.update_line_buttons)
+        self.lines.bind("<Return>", self.edit_quantity)
+        self.lines.bind("<Delete>", self.remove_selected)
+
+        ttk.Label(body, textvariable=self.detail, wraplength=335).grid(
+            row=2, column=0, sticky="nw", padx=(0, 8), pady=(5, 0),
+        )
+        controls = ttk.Frame(body)
+        controls.grid(row=2, column=1, sticky="e", pady=(5, 0))
+        self.quantity_button = ttk.Button(controls, text="Cantidad…", command=self.edit_quantity)
+        self.quantity_button.pack(side="left", padx=(0, 5))
+        self.remove_button = ttk.Button(controls, text="Quitar", command=self.remove_selected)
+        self.remove_button.pack(side="left", padx=(0, 5))
+        self.undo_button = ttk.Button(controls, text="Deshacer", command=self.undo)
+        self.undo_button.pack(side="left")
+
+        quick = ttk.LabelFrame(body, text="Venta rápida · F3", padding=8)
+        quick.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        quick.columnconfigure(5, weight=1)
+        ttk.Label(quick, text="Rubro").grid(row=0, column=0, padx=(0, 4))
+        self.category = ttk.Combobox(quick, state="readonly", width=18, postcommand=self.refresh_categories)
+        self.category.grid(row=0, column=1, padx=(0, 8), sticky="ew")
+        self.category.bind("<<ComboboxSelected>>", lambda _: self.amount_entry.focus_set())
+        ttk.Label(quick, text="Importe $").grid(row=0, column=2, padx=(0, 4))
+        self.amount_entry = ttk.Entry(quick, textvariable=self.amount, width=10)
+        self.amount_entry.grid(row=0, column=3, padx=(0, 8))
+        ttk.Label(quick, text="Descripción opcional").grid(row=0, column=4, padx=(0, 4))
+        description_entry = ttk.Entry(quick, textvariable=self.description, width=12)
+        description_entry.grid(row=0, column=5, padx=(0, 8), sticky="ew")
+        for entry in (self.amount_entry, description_entry):
+            entry.bind("<Return>", self.add_open)
+        ttk.Button(quick, text="Agregar", command=self.add_open).grid(row=0, column=6)
+        ttk.Label(body, textvariable=self.status, wraplength=670).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0),
+        )
+        self.bind("<Control-f>", self.focus_search)
+        self.bind("<Control-z>", self.undo)
+        self.bind("<F3>", self.focus_open)
+        for slot in FAVORITE_KEYS:
+            self.bind(f"<F{slot}>", lambda _event, key=slot: self.add_favorite(key))
+        self.query.trace_add("write", self.refresh_search)
+        self.refresh_lines()
+
+    @staticmethod
+    def make_table(parent, column, columns):
+        frame = ttk.Frame(parent)
+        frame.grid(row=1, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+        tree = ttk.Treeview(frame, columns=[field[0] for field in columns], show="headings", selectmode="browse")
+        for key, label, width, stretch, anchor in columns:
+            tree.heading(key, text=label, anchor=anchor)
+            tree.column(key, width=width, minwidth=40, stretch=stretch, anchor=anchor)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scroll.pack(side="right", fill="y")
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    def show(self):
+        self.refresh_search(keep_selection=True)
+        self.refresh_categories()
+        self.deiconify()
+        self.lift()
+        self.focus_search()
+
+    def refresh_search(self, *_args, keep_selection=False):
+        selected = self.matches.focus() if keep_selection else ""
+        self.results = {str(row["id"]): row for row in self.catalog.search(self.query.get()[:240], include_internal=True)}
+        self.matches.delete(*self.matches.get_children())
+        for item, row in self.results.items():
+            price = "Inactivo" if not row["active"] else format_price(row["price_ars"])
+            if row["active"] and row["price_ars"] is not None:
+                price += f" / {SALE_UNITS[row['sale_unit']]}"
+            self.matches.insert("", "end", iid=item, values=(caption(row["name"], row["presentation"]), price))
+        selected = selected if selected in self.results else next(iter(self.results), "")
+        if selected:
+            self.matches.selection_set(selected)
+            self.matches.focus(selected)
+            self.matches.see(selected)
+        self.show_match()
+
+    def show_match(self, _event=None):
+        selection = self.matches.selection()
+        row = self.results.get(selection[0]) if selection else None
+        if row is None:
+            self.detail.set("Sin resultados." if self.query.get().strip() else "")
+            return
+        details = [caption(row["name"], row["presentation"])[:145], row["internal_code"], row["category_name"]]
+        if row["legacy_plu_codes"]:
+            details.append(f"PLU {row['legacy_plu_codes']}")
+        self.detail.set(" · ".join(value for value in details if value)[:220])
+
+    def focus_search(self, _event=None):
+        self.search.focus_set()
+        self.search.selection_range(0, "end")
+        return "break"
+
+    def clear_search(self, _event=None):
+        self.query.set("")
+        return "break"
+
+    def focus_results(self, _event=None):
+        if self.matches.selection():
+            self.matches.focus_set()
+        return "break"
+
+    def submit_search(self, _event=None):
+        if not self.query.get().strip():
+            return "break"
+        self.refresh_search(keep_selection=True)
+        rows = list(self.results.values())
+        if rows and rows[0]["match_rank"]:
+            if len(rows) == 1 or rows[0]["match_rank"] > rows[1]["match_rank"]:
+                return self.add_product(rows[0])
+            self.status.set("El código coincide con varias fichas. Usá ↓ para elegir una.")
+        elif rows:
+            self.status.set("Elegí el producto con ↓ y pulsá Enter.")
+        else:
+            self.status.set("No se encontró ese código o producto.")
+        return self.focus_search()
+
+    def add_selected(self, _event=None):
+        selected = self.matches.selection()
+        if selected:
+            return self.add_product(self.catalog.sale_product(int(selected[0])))
+        return "break"
+
+    def double_click_match(self, event):
+        if self.matches.identify_row(event.y):
+            return self.add_selected()
+
+    def add_product(self, row):
+        try:
+            index = self.cart.add_product(row)
+        except CartError as error:
+            self.status.set(str(error))
+            if self.focus_get() == self.search:
+                self.focus_search()
+        else:
+            self.added(index)
+        return "break"
+
+    def added(self, index):
+        self.refresh_lines(select=index)
+        line = self.cart.lines[index]
+        self.status.set(f"Agregado · {(line.description or line.category_name)[:120]}")
+        self.query.set("")
+        self.focus_search()
+
+    def refresh_categories(self):
+        index = self.category.current()
+        selected = self.category_ids[index] if 0 <= index < len(self.category_ids) else None
+        categories = self.catalog.sale_categories()
+        self.category_ids = list(categories)
+        names = list(categories.values())
+        self.category.configure(values=[
+            f"{name} (#{key})" if names.count(name) > 1 else name for key, name in categories.items()
+        ])
+        if selected in categories:
+            self.category.current(self.category_ids.index(selected))
+        else:
+            self.category.set("")
+
+    def focus_open(self, _event=None):
+        self.refresh_categories()
+        if self.category.current() < 0:
+            self.category.focus_set()
+        else:
+            self.amount_entry.focus_set()
+        return "break"
+
+    def add_open(self, _event=None):
+        index = self.category.current()
+        category_id = self.category_ids[index] if 0 <= index < len(self.category_ids) else 0
+        category_name = self.catalog.sale_categories().get(category_id, "")
+        try:
+            index = self.cart.add_open(category_id, category_name, self.amount.get(), self.description.get())
+        except CartError as error:
+            self.status.set(str(error))
+            if not category_name:
+                self.focus_open()
+        else:
+            self.amount.set("")
+            self.description.set("")
+            self.added(index)
+        return "break"
+
+    def fill_favorites(self):
+        menu = self.favorite_menu
+        menu.delete(0, "end")
+        for child in menu.winfo_children():
+            child.destroy()
+        favorites = self.catalog.cart_favorites()
+        assign = tk.Menu(menu, tearoff=False)
+        remove = tk.Menu(menu, tearoff=False)
+        for slot in FAVORITE_KEYS:
+            product = self.catalog.sale_product(favorites[slot]) if slot in favorites else None
+            name = product["name"][:40] if product else ("Ficha ausente" if slot in favorites else "Sin asignar")
+            menu.add_command(label=f"F{slot} · {name}", command=lambda key=slot: self.add_favorite(key),
+                             state="normal" if slot in favorites else "disabled")
+            assign.add_command(label=f"F{slot}", command=lambda key=slot: self.set_favorite(key))
+            remove.add_command(label=f"F{slot}", command=lambda key=slot: self.clear_favorite(key),
+                               state="normal" if slot in favorites else "disabled")
+        menu.add_separator()
+        menu.add_cascade(label="Asignar ficha seleccionada", menu=assign)
+        menu.add_cascade(label="Quitar asignación", menu=remove)
+
+    def set_favorite(self, slot):
+        selection = self.matches.selection()
+        if not selection:
+            self.status.set("Seleccioná la ficha que querés guardar como favorita.")
+            return
+        product_id = int(selection[0])
+        try:
+            line = unit_line(self.catalog.sale_product(product_id))
+            self.catalog.set_cart_favorite(slot, product_id)
+        except CartError as error:
+            self.status.set(str(error))
+        except sqlite3.Error:
+            self.status.set("No se pudo guardar el favorito. Volvé a intentar.")
+        else:
+            self.status.set(f"F{slot} · {line.description[:120]}")
+            self.focus_search()
+
+    def clear_favorite(self, slot):
+        try:
+            self.catalog.set_cart_favorite(slot, None)
+        except sqlite3.Error:
+            self.status.set("No se pudo quitar el favorito. Volvé a intentar.")
+        else:
+            self.status.set(f"F{slot} quedó libre.")
+            self.focus_search()
+
+    def add_favorite(self, slot):
+        product_id = self.catalog.cart_favorites().get(slot)
+        if product_id is None:
+            self.status.set(f"F{slot} está libre. Podés asignarlo desde Favoritos.")
+            return "break"
+        return self.add_product(self.catalog.sale_product(product_id))
+
+    def refresh_lines(self, select=None):
+        previous = self.selected_line() if select is None else select
+        self.lines.delete(*self.lines.get_children())
+        for index, line in enumerate(self.cart.lines):
+            name = (caption(line.product.name, line.product.presentation) if line.product else
+                    f"{line.category_name} · {line.description}" if line.description else line.category_name)
+            self.lines.insert("", "end", iid=str(index), values=(
+                name, line.quantity if line.product else "—", money(line.amount),
+            ))
+        if self.cart.lines:
+            item = str(min(previous if previous is not None else 0, len(self.cart.lines) - 1))
+            self.lines.selection_set(item)
+            self.lines.focus(item)
+            self.lines.see(item)
+        self.total.set(f"Total {money(self.cart.total)}")
+        self.update_line_buttons()
+
+    def selected_line(self):
+        selection = self.lines.selection()
+        return int(selection[0]) if selection else None
+
+    def update_line_buttons(self, _event=None):
+        index = self.selected_line()
+        can_edit = index is not None and self.cart.lines[index].product is not None
+        self.quantity_button.state(["!disabled"] if can_edit else ["disabled"])
+        self.remove_button.state(["!disabled"] if index is not None else ["disabled"])
+        self.undo_button.state(["!disabled"] if self.cart.history else ["disabled"])
+
+    def edit_quantity(self, _event=None):
+        index = self.selected_line()
+        if index is not None and self.cart.lines[index].product is not None:
+            quantity = simpledialog.askinteger(
+                "Cantidad", "Ingresá la cantidad de unidades:", parent=self,
+                initialvalue=self.cart.lines[index].quantity, minvalue=1, maxvalue=MAX_UNITS,
+            )
+            self.lines.focus_set()
+            if quantity is not None:
+                self.cart.set_quantity(index, quantity)
+                self.refresh_lines()
+                self.status.set("Cantidad actualizada.")
+        return "break"
+
+    def remove_selected(self, _event=None):
+        index = self.selected_line()
+        if index is not None:
+            self.cart.remove(index)
+            self.refresh_lines()
+            self.status.set("Renglón quitado. Ctrl+Z para deshacer.")
+        return "break"
+
+    def undo(self, _event=None):
+        if self.cart.history:
+            self.cart.undo()
+            self.refresh_lines()
+            self.status.set("Último cambio deshecho.")
+        return "break"

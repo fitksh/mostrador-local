@@ -20,11 +20,25 @@ SALES_SCHEMA = 2
 SALES_PROFILE = "venta"
 LEGACY_PROFILE = "aura-local"
 TEST_PROFILE = "aura-dulce-y-salado"
-DATABASE_VERSION = 3
+DATABASE_VERSION = 4
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_THUMBNAIL_BYTES = 96 * 1024
 LABEL_FIELDS = ("name", "sale_unit", "price_ars", "plu")
 DISPLAY_PLU = "coalesce(p.plu, (SELECT min(code) FROM legacy_plu WHERE product_id = p.id))"
+PRODUCT_DETAILS = f"""
+    SELECT p.id, p.name, p.presentation, p.sale_unit, p.price_ars, p.barcode,
+        {DISPLAY_PLU} AS plu, p.active,
+        (SELECT group_concat(code, ', ') FROM (
+            SELECT code FROM legacy_plu WHERE product_id = p.id ORDER BY code
+        )) AS legacy_plu_codes,
+        s.internal_code, s.sale_mode, s.is_web_visible, s.product_active, s.category_active,
+        s.category_id, s.category_name, r.revision AS catalog_revision,
+        (s.product_id IS NOT NULL AND p.active = 1 AND coalesce(p.price_ars, 0) > 0) AS sale_eligible
+"""
+PRODUCT_TABLES = """
+    FROM product p LEFT JOIN sales_product s ON s.product_id = p.id
+    LEFT JOIN revision r ON r.slot = 1
+"""
 SALE_UNITS = {
     "100 gr": "100 g", "kg": "kg", "caja": "caja", "pack": "pack",
     "paquete": "paquete", "bolsa": "bolsa", "unidad": "unidad", "metro": "metro",
@@ -121,6 +135,13 @@ class Catalog:
                         product_id INTEGER NOT NULL,
                         code INTEGER NOT NULL,
                         PRIMARY KEY (product_id, code)
+                    )
+                """)
+            if version < 4:
+                db.execute("""
+                    CREATE TABLE cart_favorite (
+                        slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 5 AND 8),
+                        product_id INTEGER NOT NULL
                     )
                 """)
                 db.execute(f"PRAGMA user_version = {DATABASE_VERSION}")
@@ -311,32 +332,52 @@ class Catalog:
                 if not added.rowcount:
                     raise CatalogError("El producto debe estar activo y tener precio para agregarlo al lote.")
 
-    def search(self, query: str):
+    def search(self, query: str, *, include_internal: bool = False):
         words = normalize(query).split()
         query = query.strip()
         plu = int(query) if re.fullmatch(r"[0-9]{1,6}", query) else -1
-        exact_plu = "(coalesce(p.plu, 0) = :plu OR EXISTS (SELECT 1 FROM legacy_plu WHERE product_id = p.id AND code = :plu))"
+        exact_plu = "(p.plu = :plu OR EXISTS (SELECT 1 FROM legacy_plu WHERE product_id = p.id AND code = :plu))"
+        exact_barcode = "(p.barcode <> '' AND p.barcode = :query)"
+        exact_internal = "s.internal_code = :query COLLATE NOCASE" if include_internal else "0"
+        match_rank = f"""CASE WHEN {exact_barcode} THEN 3 WHEN {exact_internal} THEN 2
+            WHEN {exact_plu} THEN 1 ELSE 0 END"""
         params = {"query": query, "plu": plu}
         where = "p.active = 1"
         if words:
             params.update({f"word{i}": word for i, word in enumerate(words)})
             name_match = " AND ".join(f"instr(p.search_text, :word{i}) > 0" for i in range(len(words)))
-            where = f"({name_match}) OR p.barcode = :query OR {exact_plu}"
+            where = f"({name_match}) OR {exact_barcode} OR {exact_internal} OR {exact_plu}"
         with closing(self.connect()) as db:
             return db.execute(f"""
-                SELECT p.id, p.name, p.presentation, p.sale_unit, p.price_ars, p.barcode,
-                    {DISPLAY_PLU} AS plu, p.active,
-                    (SELECT group_concat(code, ', ') FROM (
-                        SELECT code FROM legacy_plu WHERE product_id = p.id ORDER BY code
-                    )) AS legacy_plu_codes,
-                    s.internal_code, s.sale_mode, s.is_web_visible, s.product_active, s.category_active,
-                    s.category_id, s.category_name,
-                    (s.product_id IS NOT NULL AND p.active = 1 AND coalesce(p.price_ars, 0) > 0) AS sale_eligible
-                FROM product p LEFT JOIN sales_product s ON s.product_id = p.id
+                {PRODUCT_DETAILS}, {match_rank} AS match_rank {PRODUCT_TABLES}
                 WHERE {where}
-                ORDER BY (p.barcode <> '' AND p.barcode = :query) DESC, {exact_plu} DESC,
-                    p.active DESC, p.search_text, p.id
+                ORDER BY match_rank DESC, p.active DESC, p.search_text, p.id
             """, params).fetchall()
+
+    def sale_product(self, product_id: int):
+        with closing(self.connect()) as db:
+            return db.execute(f"{PRODUCT_DETAILS} {PRODUCT_TABLES} WHERE p.id = ?", (product_id,)).fetchone()
+
+    def sale_categories(self) -> dict[int, str]:
+        with closing(self.connect()) as db:
+            return dict(db.execute("""
+                SELECT DISTINCT category_id, category_name FROM sales_product
+                WHERE category_active = 1 ORDER BY category_name COLLATE NOCASE, category_id
+            """))
+
+    def cart_favorites(self) -> dict[int, int]:
+        with closing(self.connect()) as db:
+            return dict(db.execute("SELECT slot, product_id FROM cart_favorite"))
+
+    def set_cart_favorite(self, slot: int, product_id: int | None) -> None:
+        with closing(self.connect()) as db, db:
+            if product_id is None:
+                db.execute("DELETE FROM cart_favorite WHERE slot = ?", (slot,))
+            else:
+                db.execute("""
+                    INSERT INTO cart_favorite VALUES (?, ?)
+                    ON CONFLICT(slot) DO UPDATE SET product_id = excluded.product_id
+                """, (slot, product_id))
 
     def thumbnail(self, product_id: int) -> bytes | None:
         return self.thumbnails([product_id]).get(product_id)
