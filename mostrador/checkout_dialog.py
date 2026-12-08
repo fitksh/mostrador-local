@@ -5,17 +5,22 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from mostrador.cart import CartError, money
-from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount
+from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos
+from mostrador.credit_checkout import SELL_ON_ACCOUNT
+from mostrador.fiados import READ_CREDIT
+from mostrador.fiados_panel import FiadosWindow, account_caption
 
 
 class CheckoutDialog(simpledialog.Dialog):
-    def __init__(self, parent, order, store, context, get_context, catalog_revision, verify_electronic):
+    def __init__(self, parent, order, store, context, catalog_revision, arca, *, pending=None):
         self.order = order
         self.store = store
         self.context = context
-        self.get_context = get_context
         self.catalog_revision = catalog_revision
-        self.verify_electronic = verify_electronic
+        self.arca = arca
+        self.credit_pending = pending
+        self.account = None
+        self.credit_status = None
         self.verifying = False
         self.attempts = store.attempts(order.id)
         super().__init__(parent, title="Cobrar · Mostral")
@@ -27,10 +32,12 @@ class CheckoutDialog(simpledialog.Dialog):
         self.summary = tk.StringVar(self)
         self.error = tk.StringVar(self)
         self.pending_text = tk.StringVar(self)
-        if self.context.offline:
+        self.credit_amount = tk.StringVar(self)
+        self.credit_identity = tk.StringVar(self)
+        if self.context and self.context.offline:
             ttk.Label(parent, text="Sin conexión a ARCA · Sólo efectivo").pack(anchor="w")
         ttk.Label(parent, text=f"Total {money(self.order.total)}", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(parent, text=f"Pedido #{self.order.id[:8].upper()} · Turno {self.context.business_date:%d/%m/%Y}").pack(anchor="w")
+        ttk.Label(parent, text=f"Pedido #{self.order.id[:8].upper()}").pack(anchor="w")
 
         cash = ttk.Frame(parent)
         cash.pack(fill="x", pady=(10, 4))
@@ -38,6 +45,21 @@ class CheckoutDialog(simpledialog.Dialog):
         self.cash_entry = ttk.Entry(cash, textvariable=self.received, width=20)
         self.cash_entry.pack(side="left")
         ttk.Label(parent, textvariable=self.summary, justify="left").pack(anchor="w", pady=(0, 10))
+
+        credit = ttk.LabelFrame(parent, text="Fiado", padding=8)
+        credit.pack(fill="x", pady=(0, 6))
+        controls = ttk.Frame(credit)
+        controls.pack(fill="x")
+        self.choose_customer = ttk.Button(controls, text="Elegir cuenta…", command=self.choose_account)
+        self.choose_customer.pack(side="left")
+        self.clear_customer = ttk.Button(controls, text="Quitar", command=lambda: self.set_account(None))
+        self.clear_customer.pack(side="left", padx=4)
+        ttk.Label(controls, text="Importe $").pack(side="left", padx=(8, 4))
+        self.credit_entry = ttk.Entry(controls, textvariable=self.credit_amount, width=14)
+        self.credit_entry.pack(side="left")
+        self.recheck = ttk.Button(controls, text="Revisar ARCA", command=self.recheck_connection)
+        self.recheck.pack(side="right", padx=(6, 0))
+        ttk.Label(credit, textvariable=self.credit_identity, wraplength=430, justify="left").pack(anchor="w")
 
         electronic = ttk.LabelFrame(parent, text="Pagos electrónicos", padding=8)
         electronic.pack(fill="x")
@@ -85,6 +107,7 @@ class CheckoutDialog(simpledialog.Dialog):
         self.confirm_button.pack(side="right")
         self.bind("<Escape>", self.cancel)
         self.received.trace_add("write", self.render_summary)
+        self.credit_amount.trace_add("write", self.render_summary)
         self.render_payments()
 
     def render_payments(self):
@@ -107,30 +130,50 @@ class CheckoutDialog(simpledialog.Dialog):
         return read_amount(value) if value.strip() else ZERO
 
     def render_summary(self, *_):
-        self.error.set("")
         credited = confirmed_electronic(self.attempts)
         balance = self.order.total - credited
-        online = not self.context.offline and not self.verifying
+        if self.credit_pending:
+            self.summary.set(f"Cuenta {self.credit_pending.customer_id} · Confirmación pendiente\n{self.credit_pending.id}")
+        online = bool(self.context and not self.context.offline and not self.verifying and not self.credit_pending)
+        session = self.arca.online_session
+        credit_enabled = bool(online and session and {READ_CREDIT, SELL_ON_ACCOUNT} <= session.info.permissions)
+        for button, enabled in ((self.choose_customer, credit_enabled), (self.credit_entry, credit_enabled and self.account),
+                                (self.clear_customer, self.account and not self.verifying and not self.credit_pending),
+                                (self.cash_entry, not self.verifying and not self.credit_pending)):
+            button.state(["!disabled"] if enabled else ["disabled"])
         self.register_button.state(["!disabled"] if online and balance > ZERO else ["disabled"])
         for button in (self.credit_button, self.discard_button):
             button.state(["!disabled"] if online else ["disabled"])
+        self.recheck.state(["disabled"] if self.verifying else ["!disabled"])
         summary = f"Electrónico confirmado {money(credited)}"
+        self.credit_identity.set(account_caption(self.account) if self.account else "")
+        if self.credit_pending:
+            self.confirm_button.configure(text="Consultar resultado")
+            self.confirm_button.state(["disabled"] if self.verifying else ["!disabled"])
+            return
+        self.confirm_button.configure(text="Guardar venta")
         try:
+            credit = self.fiado_amount()
+            balance -= credit
+            if self.account:
+                self.credit_identity.set(f"{account_caption(self.account)}\nSaldo al consultar {money(self.account.balance)}"
+                                         f" · Proyectado {money(self.account.balance + credit)}")
             due, change = cash_summary(balance, self.cash_received())
         except CartError as error:
             self.error.set(str(error))
             summary += f"\nSaldo {money(balance)}    Vuelto —"
             can_save = False
         else:
+            self.error.set("")
             change_text = "—" if self.pending else money(change)
             summary += f"\nSaldo {money(due)}    Vuelto {change_text}"
             can_save = (self.order.total > ZERO and self.pending is None and due == ZERO and not self.verifying
-                        and (online or not self.attempts))
+                        and (credit_enabled if self.account else online or not self.attempts))
         self.summary.set(summary)
         self.confirm_button.state(["!disabled"] if can_save else ["disabled"])
 
     def check_context(self):
-        current = self.get_context()
+        current = self.arca.sale_context()
         if current != self.context:
             raise CartError("Cambió el puesto, el operador o el turno. Volvé a abrir Cobrar.")
         return current
@@ -154,7 +197,104 @@ class CheckoutDialog(simpledialog.Dialog):
                 self.render_summary()
                 self.error.set(message)
 
-        self.verify_electronic(accept, reject)
+        self.arca.verify_electronic(accept, reject)
+
+    def fiado_amount(self):
+        if self.account is None:
+            return ZERO
+        return whole_pesos(read_amount(self.credit_amount.get()), self.order.total - confirmed_electronic(self.attempts))
+
+    def set_account(self, person):
+        self.account = person
+        if person is None:
+            self.credit_amount.set("")
+        else:
+            due = self.order.total - confirmed_electronic(self.attempts)
+            self.credit_amount.set(f"{due:.2f}" if due > ZERO and due == int(due) else "")
+
+    def choose_account(self):
+        chooser = FiadosWindow(self.arca, parent=self, choose=self.set_account)
+        chooser.show()
+        chooser.grab_set()
+        self.wait_window(chooser)
+        if self.winfo_exists():
+            self.grab_set()
+            self.credit_entry.focus_set()
+
+    def recheck_connection(self):
+        if self.arca.job is not None:
+            return
+        self.arca.check()
+        self.after(100, self.show_recheck)
+
+    def show_recheck(self):
+        if self.arca.job is not None:
+            self.after(100, self.show_recheck)
+        else:
+            self.render_summary()
+            self.error.set(self.arca.connection)
+
+    def save_credit(self):
+        if self.verifying:
+            return
+        options = {}
+        if self.credit_pending:
+            options["pending"] = self.credit_pending
+        else:
+            try:
+                context, amount, received = self.check_context(), self.fiado_amount(), self.cash_received()
+            except CartError as error:
+                self.show_error(error)
+                return
+            person = self.account
+            if not messagebox.askyesno("Confirmar compra fiada",
+                f"{account_caption(person)}\nSaldo al consultar {money(person.balance)}\n"
+                f"Compra fiada {money(amount)}\nSaldo proyectado {money(person.balance + amount)}",
+                default=messagebox.NO, parent=self,
+            ):
+                return
+            attempts = list(self.attempts)
+            store, order, catalog_revision = self.store, self.order, self.catalog_revision
+
+            def stage(checkout, origin, _session, shift, fresh):
+                if context.shift_id != shift.shift_id:
+                    raise CartError("Cambió el turno de la venta. Volvé a abrir Cobrar.")
+                store.confirm(order, context, received, catalog_revision, displayed_attempts=attempts,
+                              credit=(fresh.customer_id, amount),
+                              stage=lambda db, row, order_id: checkout.stage_sale(origin, db, row, order_id))
+                return checkout.pending(order.id)
+
+            options.update(account=person, stage=stage)
+        self.verifying = True
+        self.render_summary()
+        self.error.set("Verificando con ARCA…")
+        self.arca.run_credit(SELL_ON_ACCOUNT, accept=self.credit_finished, reject=self.credit_failed, **options)
+
+    def credit_failed(self, message):
+        self.credit_pending = self.arca.credit_checkout.pending(self.order.id)
+        self.verifying = False
+        self.render_summary()
+        self.error.set(message + (" El ID sigue guardado." if self.credit_pending else " No se inició la compra fiada."))
+
+    def credit_finished(self, result):
+        self.verifying = False
+        if result.sale is not None:
+            self.result = result.sale
+            self.credit_status = (f"Confirmada en ARCA · Cuenta {result.account.customer_id} · "
+                                  f"Saldo vigente {money(result.account.balance)}." if result.account
+                                  else "Confirmada en ARCA · Saldo sin verificar.")
+            self.arca.refresh_fiados(result.account)
+            self.cancel()
+            return
+        self.credit_pending = self.arca.credit_checkout.pending(self.order.id)
+        if result.account:
+            self.account = result.account
+        if self.credit_pending is None and self.context is None:
+            messagebox.showwarning("Compra fiada", result.message, parent=self)
+            self.cancel()
+            return
+        self.render_summary()
+        self.error.set(result.message)
 
     def show_error(self, error):
         if isinstance(error, sqlite3.Error):
@@ -203,7 +343,9 @@ class CheckoutDialog(simpledialog.Dialog):
         ))
 
     def save(self):
-        if self.attempts:
+        if self.account or self.credit_pending:
+            self.save_credit()
+        elif self.attempts:
             self.with_electronic_verification(self.save_verified)
         else:
             self.save_verified()
@@ -218,3 +360,7 @@ class CheckoutDialog(simpledialog.Dialog):
             self.show_error(error)
             return
         self.cancel()
+
+    def cancel(self, event=None):
+        if not self.verifying:
+            super().cancel(event)

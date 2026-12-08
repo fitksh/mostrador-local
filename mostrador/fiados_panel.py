@@ -1,27 +1,93 @@
 """Lookup and authorized customer creation for Fiados at the counter."""
 
+import sqlite3
 import tkinter as tk
 from datetime import datetime, timezone
-from tkinter import ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from mostrador.arca import ArcaProblem
 from mostrador.catalog import format_price
+from mostrador.cart import CartError, money
+from mostrador.checkout import ELECTRONIC_METHODS, ZERO, read_amount, whole_pesos
+from mostrador.credit_checkout import COLLECT_CREDIT, collection_payments
 from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados import CREATE_CUSTOMER, READ_CREDIT, FiadosClient, customer_command, customer_fields
 
 BALANCE_VALID_MS = 30_000
 
 
+def account_caption(account):
+    return " · ".join(str(value) for value in (account.name, f"Cuenta {account.customer_id}", account.alias, account.phone)
+                      if value)
+
+
+class CollectionDialog(simpledialog.Dialog):
+    def __init__(self, parent, account):
+        self.account = account
+        super().__init__(parent, "Cobrar deuda · Mostral")
+
+    def body(self, parent):
+        ttk.Label(parent, text=account_caption(self.account), wraplength=400).grid(row=0, columnspan=2, sticky="w")
+        ttk.Label(parent, text=f"Saldo al consultar {money(self.account.balance)}").grid(row=1, columnspan=2, sticky="w")
+        self.amount = ttk.Entry(parent, width=25)
+        self.amount.insert(0, str(self.account.balance))
+        self.method = ttk.Combobox(parent, values=("Efectivo", *ELECTRONIC_METHODS.values()), state="readonly")
+        self.method.current(0)
+        self.part = ttk.Entry(parent, width=25)
+        self.reference = ttk.Entry(parent, width=25)
+        for row, (label, field) in enumerate((
+            ("Importe del abono $", self.amount), ("Medio", self.method),
+            ("Parte electrónica $", self.part), ("Referencia acreditada", self.reference),
+        ), 2):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8))
+            field.grid(row=row, column=1, sticky="ew", pady=3)
+        self.method.bind("<<ComboboxSelected>>", self.update_method)
+        self.update_method()
+        return self.amount
+
+    def update_method(self, _event=None):
+        state = ["!disabled"] if self.method.current() else ["disabled"]
+        self.part.state(state)
+        self.reference.state(state)
+
+    def validate(self):
+        try:
+            amount = whole_pesos(read_amount(self.amount.get()), self.account.balance)
+            electronic = None
+            if self.method.current():
+                part = self.part.get().strip()
+                electronic = (tuple(ELECTRONIC_METHODS)[self.method.current() - 1],
+                              read_amount(part) if part else amount, self.reference.get().strip())
+            collection_payments(amount, electronic)
+        except CartError as error:
+            messagebox.showerror("Cobrar deuda", str(error), parent=self)
+            return False
+        cash = amount - (electronic[1] if electronic else ZERO)
+        distribution = f"Efectivo {money(cash)}"
+        if electronic:
+            distribution += f" · {ELECTRONIC_METHODS[electronic[0]]} {money(electronic[1])}"
+        if not messagebox.askyesno("Confirmar abono",
+            f"{account_caption(self.account)}\nSaldo al consultar {money(self.account.balance)}\n"
+            f"Abono {money(amount)} · Saldo proyectado {money(self.account.balance - amount)}\n{distribution}",
+            parent=self, default=messagebox.NO,
+        ):
+            return False
+        self.result = amount, electronic
+        return True
+
+
 class FiadosWindow(tk.Toplevel):
-    def __init__(self, panel):
-        super().__init__(panel)
+    def __init__(self, panel, *, parent=None, choose=None):
+        super().__init__(parent or panel)
         self.withdraw()
-        self.title("Fiados · Mostral")
+        self.title("Elegir cuenta de Fiados" if choose else "Fiados · Mostral")
         self.minsize(580, 545)
-        self.transient(panel.winfo_toplevel())
+        self.transient(parent or panel.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda _: self.close())
         self.panel = panel
+        self.choose = choose
+        self.account = None
         self.data_token = None
         self.customer_id = None
         self.search_cursor = self.history_cursor = None
@@ -48,7 +114,8 @@ class FiadosWindow(tk.Toplevel):
         self.search_button = ttk.Button(search, text="Buscar", command=self.search)
         self.search_button.pack(side="left", padx=6)
         self.create_button = ttk.Button(search, command=self.create)
-        self.create_button.pack(side="right")
+        if not choose:
+            self.create_button.pack(side="right")
 
         self.people = _table(frame, (
             ("id", "Cuenta", 72, False), ("name", "Nombre", 175, True),
@@ -80,6 +147,11 @@ class FiadosWindow(tk.Toplevel):
         self.refresh_button.pack(side="left")
         self.more_history = ttk.Button(actions, text="Más movimientos", command=self.load_more_history)
         self.more_history.pack(side="left", padx=6)
+        self.credit_button = ttk.Button(actions, command=self.use_account if choose else self.collect)
+        self.credit_button.pack(side="right")
+        self.collection_ref = ttk.Label(account, wraplength=500)
+        if not choose:
+            self.collection_ref.pack(anchor="w")
         self.notice = ttk.Label(frame, wraplength=530)
         self.notice.pack(anchor="w")
         self.reset_account()
@@ -93,6 +165,9 @@ class FiadosWindow(tk.Toplevel):
 
     def close(self):
         if self.loading:
+            return
+        if self.choose:
+            self.destroy()
             return
         self.clear_people()
         self.reset_account()
@@ -137,20 +212,97 @@ class FiadosWindow(tk.Toplevel):
         ):
             control.state(["!disabled" if enabled else "disabled"])
         self.create_button.configure(text="Reintentar alta" if self.pending else "Nueva persona…")
+        if self.choose:
+            self.credit_button.configure(text="Usar esta cuenta")
+            credit_enabled = read and self.account is not None
+        else:
+            checkout = self.panel.credit_checkout
+            try:
+                self.pending_collection = checkout.pending() if checkout else None
+            except sqlite3.Error:
+                checkout = None
+                self.pending_collection = None
+            pending = self.pending_collection
+            self.credit_button.configure(text="Consultar abono pendiente" if pending else "Cobrar deuda…")
+            owns_pending = (pending and online and self.panel.client.station.origin == pending.origin
+                            and pending.command["station_id"] == str(online.info.station_id)
+                            and pending.command["operator_id"] == str(online.info.operator_id))
+            self.collection_ref.configure(text=(f"Abono pendiente · Cuenta {pending.customer_id}\n{pending.id}"
+                                                if owns_pending else
+                                                "Hay un abono pendiente del puesto u operador original." if pending else ""))
+            eligible = (owns_pending if pending
+                        else self.panel.selected_shift and self.account and self.account.balance > 0)
+            credit_enabled = (checkout and read and self.can(COLLECT_CREDIT) and eligible)
+        self.credit_button.state(["!disabled"] if credit_enabled else ["disabled"])
 
-    def run(self, operation, accept, reject=None):
+    def use_account(self):
+        if self.account is not None and self.can(READ_CREDIT):
+            self.choose(self.account)
+            self.close()
+
+    def collect(self):
+        if self.loading or not self.can(READ_CREDIT) or not self.can(COLLECT_CREDIT):
+            return
+        pending = self.pending_collection
+        options = {}
+        if pending:
+            options["pending"] = pending
+        else:
+            person = self.account
+            if person is None or self.panel.selected_shift is None:
+                return
+            details = CollectionDialog(self, person).result
+            if details is None:
+                return
+            amount, electronic = details
+
+            def stage(checkout, origin, session, shift, fresh):
+                return checkout.stage_collection(origin, session, shift.shift_id, fresh, amount, electronic)
+
+            options.update(account=person, stage=stage)
+        self.loading = True
+        self.notice.configure(text="Verificando con ARCA…")
+        self.panel.run_credit(COLLECT_CREDIT, accept=self.collection_finished,
+                              reject=self.collection_failed, **options)
+
+    def collection_failed(self, message):
+        self.loading = False
+        self.invalidate_history()
+        self.render()
+        suffix = " El ID sigue guardado." if self.pending_collection else ""
+        self.notice.configure(text=message + suffix)
+
+    def collection_finished(self, result):
+        self.loading = False
+        self.render()
+        self.notice.configure(text=result.message)
+        if result.account is not None:
+            self.reset_account(result.account.customer_id)
+            self.display_account(result.account)
+            if result.state == "confirmed" and self.can(READ_CREDIT):
+                self.run(lambda api: api.movements(result.account.customer_id), self.append_history,
+                         reject=lambda _: self.notice.configure(text=f"{result.message}\nActualizá la cuenta."),
+                         success_notice=result.message)
+        elif result.state == "confirmed":
+            self.invalidate_history()
+            self.notice.configure(text=f"{result.message}\nSaldo sin verificar · Actualizá la cuenta.")
+        self.render()
+
+    def run(self, operation, accept, reject=None, *, success_notice=""):
         client = FiadosClient(self.panel.client, self.panel.online_session)
         self.loading = True
         self.notice.configure(text="Consultando ARCA…")
 
         def succeeded(result):
             self.loading = False
-            self.notice.configure(text="")
+            self.notice.configure(text=success_notice)
             accept(result)
+            self.render()
 
         def failed(problem):
             self.loading = False
             self.invalidate_history()
+            self.render()
             self.notice.configure(text=problem.value)
             if reject:
                 reject(problem)
@@ -205,20 +357,23 @@ class FiadosWindow(tk.Toplevel):
             return api.account(customer_id), page
 
         def display(result):
-            session = self.panel.online_session
-            if session is None:
-                return
             person, page = result
-            self.identity.configure(text=f"{person.name} · Cuenta {person.customer_id}"
-                                         + (f" · {person.alias}" if person.alias else "")
-                                         + (f" · {person.phone}" if person.phone else ""))
-            now = datetime.now(timezone.utc)
-            self.balance.configure(text=f"Saldo al consultar {now.astimezone():%H:%M:%S}   {format_price(person.balance)}")
-            session_ms = int((session.info.expires_at - now).total_seconds() * 1000)
-            self.balance_timer = self.after(max(0, min(BALANCE_VALID_MS, session_ms)), self.expire_balance)
-            self.append_history(page)
+            if self.display_account(person):
+                self.append_history(page)
 
         self.run(lookup, display)
+
+    def display_account(self, person):
+        session = self.panel.online_session
+        if session is None:
+            return False
+        self.account = person
+        self.identity.configure(text=account_caption(person))
+        now = datetime.now(timezone.utc)
+        self.balance.configure(text=f"Saldo al consultar {now.astimezone():%H:%M:%S}   {format_price(person.balance)}")
+        session_ms = int((session.info.expires_at - now).total_seconds() * 1000)
+        self.balance_timer = self.after(max(0, min(BALANCE_VALID_MS, session_ms)), self.expire_balance)
+        return True
 
     def append_history(self, page):
         items, self.history_cursor = page
@@ -277,6 +432,7 @@ class FiadosWindow(tk.Toplevel):
         self.invalidate_history()
 
     def invalidate_history(self):
+        self.account = None
         if self.balance_timer is not None:
             self.after_cancel(self.balance_timer)
             self.balance_timer = None
@@ -286,7 +442,9 @@ class FiadosWindow(tk.Toplevel):
 
     def expire_balance(self):
         self.balance_timer = None
+        self.account = None
         self.balance.configure(text="Saldo sin verificar · Actualizá la cuenta.")
+        self.render()
 
 
 def _table(parent, columns, height):

@@ -150,7 +150,7 @@ class CheckoutTests(unittest.TestCase):
         paused = self.drafts.paused()
         active = self.add_order("22")
         with closing(self.drafts.connect()) as db, db:
-            for table in ("sale_outbox", "local_sale", "electronic_attempt"):
+            for table in ("credit_operation", "sale_outbox", "local_sale", "electronic_attempt"):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version = 1")
         migrated = DraftStore(self.path)

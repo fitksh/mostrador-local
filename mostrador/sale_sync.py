@@ -61,6 +61,8 @@ def _wire_sale(row):
                    total=total, lines=[_wire_line(line) for line in snapshot["lines"]], payments=snapshot["payments"])
     if snapshot.get("supports_sale_origin"):
         command["offline_authorization_id"] = snapshot["offline_authorization_id"]
+    if "customer_id" in snapshot:
+        command["customer_id"] = snapshot["customer_id"]
     return command
 
 
@@ -146,7 +148,7 @@ class SaleOutbox:
             """, (limit,)).fetchall()
 
 
-def _receipt_time(receipt, operation_id):
+def _receipt_time(receipt, operation_id, operation_type="sale"):
     try:
         kind, origin, resource = (receipt[key] for key in ("operation_type", "operation_id", "resource_id"))
         received_at = _timestamp(receipt["received_at"])
@@ -154,7 +156,9 @@ def _receipt_time(receipt, operation_id):
         raise ArcaError(ArcaProblem.RESPONSE) from None
     if origin != operation_id:
         raise ArcaError(ArcaProblem.RESPONSE)
-    if kind != "sale" or resource != operation_id:
+    valid_resource = (resource == operation_id if operation_type == "sale"
+                      else type(resource) is int and 1 <= resource <= 2_147_483_647)
+    if kind != operation_type or not valid_resource:
         raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")
     return received_at.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
@@ -178,14 +182,19 @@ def _deliver(transport, delivery, token):
             if (error.status, error.code) != (404, "not_found"):
                 raise
         else:
-            received_at = _receipt_time(receipt, operation_id)
-            detail = transport.request("GET", f"{SALES_PATH}/{operation_id}", 200,
-                                       max_response=SALE_DETAIL_LIMIT, **options)
-            if _canonical(detail.get("sale")) != _canonical(delivery.command):
-                raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")
-            return received_at
+            return reconciled_sale(transport, delivery.command, receipt, options)
     receipt = transport.request("POST", SALES_PATH, (201, 200), body=delivery.command, **options)
     return _receipt_time(receipt, operation_id)
+
+
+def reconciled_sale(transport, command, receipt, options):
+    operation_id = command["operation_id"]
+    received_at = _receipt_time(receipt, operation_id)
+    detail = transport.request("GET", f"{SALES_PATH}/{operation_id}", 200,
+                               max_response=SALE_DETAIL_LIMIT, **options)
+    if _canonical(detail.get("sale")) != _canonical(command):
+        raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")
+    return received_at
 
 
 def sync_next(outbox, transport, session):

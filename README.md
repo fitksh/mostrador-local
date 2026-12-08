@@ -69,7 +69,13 @@ Con un operador habilitado para vender y **Usar turno vigente** seleccionado en 
 
 Para transferencia, débito, crédito o Mercado Pago, elegí el medio, ingresá el importe y pulsá **Registrar intento**. Comprobá la acreditación en el medio de pago y copiá la referencia completa para confirmarla en el puesto. Podés combinar pagos electrónicos acreditados y efectivo. Si comprobaste que el pago no se acreditó, usá **Descartar intento**. Un intento pendiente se conserva al reabrir Mostral y bloquea el guardado de la venta hasta su resolución. Podés pausar el pedido y volver al cobro en el mismo turno. Mientras el pedido conserve pagos electrónicos, sus renglones y su cancelación quedan protegidos.
 
-**Guardar venta** registra el importe, los renglones, los pagos, el turno y el envío pendiente en `operativa.sqlite3`. El pedido se retira en esa misma transacción y su número se conserva en la venta.
+Al cobrar con efectivo o medios electrónicos, **Guardar venta** registra el importe, los renglones, los pagos, el turno y el envío pendiente en `operativa.sqlite3`. El pedido se retira en esa misma transacción y su número se conserva en la venta.
+
+### Comprar fiado y cobrar deuda
+
+- En **Cobrar**, usá **Fiado → Elegir cuenta**. Verificá el número de cuenta y, si hay homónimos, el alias o el celular. Ingresá la parte fiada en pesos enteros. Podés combinarla con efectivo y pagos electrónicos acreditados. Antes de confirmar, Mostral muestra el saldo consultado y el proyectado. Si la cuenta cambia durante la confirmación, revisá el nuevo saldo y confirmá otra vez.
+- Para cobrar una deuda, abrí la cuenta desde **Fiados** y elegí **Cobrar deuda**. Podés cobrar un abono parcial o todo el saldo, en efectivo, por medio electrónico acreditado o con ambos. ARCA refresca el saldo y registra el ingreso como cobranza.
+- Para iniciar cualquiera de las dos operaciones se necesita conexión con ARCA y un turno vigente elegido. Si se corta la conexión al enviar, el puesto guarda el UUID y bloquea volver a cobrar esa operación desde cero. Al reconectar, ingresá con el puesto y operador de origen y usá **Consultar resultado** en el carrito o **Consultar abono pendiente** en Fiados. Mostral busca el recibo central. Si aún falta, respeta la espera de reintento y conserva el comando y el UUID originales. Si ARCA rechaza el comando porque quedó fuera de la sesión original, revisá el aviso y el saldo antes de confirmar nuevamente.
 
 ### Enviar ventas y trabajar sin conexión
 

@@ -10,8 +10,10 @@ from tkinter import messagebox, ttk
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.cart import CartError
 from mostrador.checkout import SaleContext
+from mostrador.credit_checkout import SELL_ON_ACCOUNT, CreditCheckout, CreditResult
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
+from mostrador.fiados import READ_CREDIT, FiadosClient
 from mostrador.fiados_panel import FiadosWindow
 from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
 
@@ -77,6 +79,61 @@ class ArcaPanel(ttk.Frame):
         session = self.online_session
         shift = session.info.active_cash_shift if session else None
         return shift if shift and shift.shift_id == self.selected_shift_id else None
+
+    @property
+    def credit_checkout(self):
+        return CreditCheckout(self.outbox.drafts) if self.outbox is not None else None
+
+    def run_credit(self, permission, *, pending=None, account=None, stage=None, accept, reject):
+        session, client = self.online_session, self.client
+        shift = self.selected_shift
+        checkout = self.credit_checkout
+        if session is None or client is None:
+            reject("Verificá la conexión con ARCA antes de operar con Fiados.")
+            return
+        if self.job is not None:
+            reject("Hay una consulta en curso. Volvé a intentar en unos segundos.")
+            return
+        if checkout is None:
+            reject("No se pudo abrir la base operativa del puesto.")
+            return
+        if pending is None and shift is None:
+            reject("Elegí Usar turno vigente en Sesión ARCA.")
+            return
+
+        def run():
+            updated = client.refresh(session)
+            permissions = updated.info.permissions
+            required = {READ_CREDIT, permission}
+            if permission == SELL_ON_ACCOUNT:
+                required.add("sell")
+            current_shift = updated.info.active_cash_shift
+            if not required <= permissions:
+                return updated, CreditResult("rejected", "El operador no tiene permiso para esta operación de Fiados.")
+            if pending is None and (current_shift is None or current_shift.shift_id != shift.shift_id):
+                return updated, CreditResult("rejected", "Cambió el turno. Volvé a elegir el turno vigente.")
+            try:
+                operation = pending
+                if operation is None:
+                    fresh = FiadosClient(client, updated).account(account.customer_id)
+                    if fresh != account:
+                        return updated, CreditResult("changed", "La cuenta cambió. Revisá el saldo y confirmá de nuevo.", fresh)
+                    operation = stage(checkout, client.station.origin, updated, current_shift, fresh)
+                return updated, checkout.deliver(client, updated, operation)
+            except CartError as error:
+                return updated, CreditResult("rejected", str(error))
+            except sqlite3.Error:
+                return updated, CreditResult("pending", "Revisá la operación guardada antes de volver a cobrar.")
+
+        def finished(outcome):
+            updated, result = outcome
+            self.accept_session(updated)
+            if result.problem in NETWORK_DOWN or result.problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
+                self.connection_lost(result.problem)
+            self.refresh_sales_status()
+            accept(result)
+
+        self.start(run, finished, reject=lambda problem: reject(problem.value))
 
     def sale_context(self):
         session = self.session
@@ -192,6 +249,10 @@ class ArcaPanel(ttk.Frame):
         if self.fiados is None:
             self.fiados = FiadosWindow(self)
         self.fiados.show()
+
+    def refresh_fiados(self, account):
+        if account and self.fiados and self.fiados.customer_id == account.customer_id:
+            self.fiados.refresh()
 
     def configure_station(self):
         if self.job is not None or self.session is not None:

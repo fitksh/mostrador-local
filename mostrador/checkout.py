@@ -121,6 +121,21 @@ def cash_summary(balance: Decimal, received: Decimal) -> tuple[Decimal, Decimal]
     return max(balance - received, ZERO), max(received - balance, ZERO)
 
 
+def whole_pesos(amount, limit):
+    if not amount.is_finite() or not ZERO < amount <= limit or amount >= MONEY_LIMIT or amount != int(amount):
+        raise CartError("Ingresá un importe positivo en pesos enteros que cubra como máximo el saldo.")
+    return amount
+
+
+def save_sale(db, row):
+    db.execute("""
+        INSERT INTO local_sale (
+            operation_id, draft_revision, station_id, operator_id, shift_id, cash_register_id, business_date,
+            occurred_at, station_sale_seq, total, cash_received, change, snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, row)
+
+
 class CheckoutStore:
     def __init__(self, drafts: "DraftStore"):
         self.drafts = drafts
@@ -151,11 +166,17 @@ class CheckoutStore:
         if len(order.lines) > MAX_LINES:
             raise CartError(f"El cobro admite hasta {MAX_LINES} renglones por venta.")
 
+    @staticmethod
+    def _check_not_submitted(db, order_id):
+        if db.execute("SELECT 1 FROM credit_operation WHERE order_id = ?", (order_id,)).fetchone():
+            raise CartError("La compra fiada espera confirmación. Consultá su resultado antes de volver a cobrar.")
+
     def start_attempt(self, order: "DraftOrder", context: SaleContext, method: str, amount: Decimal):
         if context.offline:
             raise CartError("Verificá la conexión con ARCA para registrar pagos electrónicos.")
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            self._check_not_submitted(db, order.id)
             current = self.drafts.for_checkout(db, order)
             self._check_order(current)
             attempts = self._attempts(db, order.id)
@@ -183,6 +204,7 @@ class CheckoutStore:
                 raise CartError("Ingresá una referencia de confirmación de hasta 160 caracteres.")
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            self._check_not_submitted(db, order.id)
             self.drafts.for_checkout(db, order)
             attempts = self._attempts(db, order.id)
             self._check_turn(attempts, context)
@@ -200,7 +222,8 @@ class CheckoutStore:
                            (reference, attempt_id))
 
     def confirm(self, order: "DraftOrder", context: SaleContext, cash_received: Decimal,
-                catalog_revision: str | None, *, displayed_attempts: list[ElectronicAttempt]) -> SaleReceipt:
+                catalog_revision: str | None, *, displayed_attempts: list[ElectronicAttempt],
+                credit=None, stage=None) -> SaleReceipt:
         operation_id = str(UUID(order.id))
         origin = (str(context.station_id), str(context.operator_id), str(context.shift_id),
                   str(context.cash_register_id), context.business_date.isoformat())
@@ -213,10 +236,13 @@ class CheckoutStore:
             """, (operation_id,)).fetchone()
             if saved is not None:
                 revision, *saved_origin, received, total, change = saved
-                if (revision, tuple(saved_origin), Decimal(received)) != (order.revision, origin, cash_received):
+                if credit is not None or (revision, tuple(saved_origin), Decimal(received)) != (
+                    order.revision, origin, cash_received
+                ):
                     raise CartError("El pedido ya tiene una venta registrada con otros datos.")
                 return SaleReceipt(operation_id, Decimal(total), Decimal(change))
 
+            self._check_not_submitted(db, order.id)
             current = self.drafts.for_checkout(db, order)
             self._check_order(current)
             attempts = self._attempts(db, order.id)
@@ -228,10 +254,13 @@ class CheckoutStore:
             occurred_at = datetime.now(timezone.utc)
             grant = context.offline_cash
             valid_grant = grant is not None and grant.valid_at(occurred_at)
-            if context.offline and (attempts or not catalog_revision or not valid_grant):
+            if context.offline and (credit or attempts or not catalog_revision or not valid_grant):
                 raise CartError("Sin conexión sólo podés guardar efectivo con autorización y catálogo de venta vigentes.")
             total = current.total
             balance = total - confirmed_electronic(attempts)
+            if credit is not None:
+                customer_id, credit_amount = credit
+                balance -= whole_pesos(credit_amount, balance)
             due, change = cash_summary(balance, cash_received)
             if due:
                 raise CartError("El importe recibido no cubre el saldo del pedido.")
@@ -244,20 +273,25 @@ class CheckoutStore:
             if balance:
                 payments.append(dict(method="cash", amount=f"{balance:.2f}", tendered=f"{cash_received:.2f}",
                                      change=f"{change:.2f}"))
+            if credit is not None:
+                payments.append(dict(method="on_account", amount=f"{credit_amount:.2f}"))
+            if len(payments) > MAX_PAYMENTS:
+                raise CartError(f"El cobro admite hasta {MAX_PAYMENTS} pagos por venta.")
             lines = [dict(asdict(line), reference_price=f"{line.reference_price:.2f}", amount=f"{line.amount:.2f}")
                      for line in current.lines]
             snapshot_data = dict(currency="ARS", catalog_revision=catalog_revision, lines=lines, payments=payments)
-            if not attempts and valid_grant:
+            if credit is not None:
+                snapshot_data["customer_id"] = customer_id
+            if credit is None and not attempts and valid_grant:
                 snapshot_data["offline_authorization_id"] = str(grant.authorization_id)
                 snapshot_data["supports_sale_origin"] = grant.supports_sale_origin
             snapshot = json.dumps(snapshot_data, ensure_ascii=False)
-            db.execute("""
-                INSERT INTO local_sale (
-                    operation_id, draft_revision, station_id, operator_id, shift_id, cash_register_id, business_date,
-                    occurred_at, station_sale_seq, total, cash_received, change, snapshot
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (operation_id, current.revision, *origin, occurred_at.isoformat(), sequence,
-                  f"{total:.2f}", f"{cash_received:.2f}", f"{change:.2f}", snapshot))
-            db.execute("INSERT INTO sale_outbox (operation_id) VALUES (?)", (operation_id,))
-            db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))
+            row = (operation_id, current.revision, *origin, occurred_at.isoformat(), sequence,
+                   f"{total:.2f}", f"{cash_received:.2f}", f"{change:.2f}", snapshot)
+            if credit is None:
+                save_sale(db, row)
+                db.execute("INSERT INTO sale_outbox (operation_id) VALUES (?)", (operation_id,))
+                db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))
+            else:
+                stage(db, row, order.id)
         return SaleReceipt(operation_id, total, change)

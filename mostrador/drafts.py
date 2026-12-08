@@ -10,10 +10,11 @@ from uuid import uuid4
 
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
 from mostrador.checkout import create_checkout_schema
+from mostrador.credit_checkout import create_credit_schema
 from mostrador.sale_sync import migrate_outbox
 
 
-OPERATIONS_VERSION = 3
+OPERATIONS_VERSION = 4
 
 
 class DraftError(CartError):
@@ -46,6 +47,8 @@ class DraftStore:
                 create_checkout_schema(db)
             if version < 3:
                 migrate_outbox(db)
+            if version < 4:
+                create_credit_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
@@ -135,7 +138,13 @@ class DraftStore:
         return self._read_order(db, header)
 
     @staticmethod
+    def _check_credit_pending(db, order: DraftOrder):
+        if db.execute("SELECT 1 FROM credit_operation WHERE order_id = ?", (order.id,)).fetchone():
+            raise DraftError("La compra fiada espera confirmación. Consultá su resultado en Cobrar.")
+
+    @staticmethod
     def _check_editable(db, order: DraftOrder):
+        DraftStore._check_credit_pending(db, order)
         if db.execute("SELECT 1 FROM electronic_attempt WHERE order_id = ?", (order.id,)).fetchone():
             raise DraftError("El pedido tiene un pago electrónico registrado. Revisalo en Cobrar.")
 
@@ -182,6 +191,7 @@ class DraftStore:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._check_active(db, order)
+            self._check_credit_pending(db, order)
             self._transition(db, order, "paused")
 
     def recover(self, current: DraftOrder | None, order: DraftOrder) -> DraftOrder:
@@ -190,6 +200,7 @@ class DraftStore:
             self._check_active(db, current)
             self._check_paused(db, order)
             if current is not None:
+                self._check_credit_pending(db, current)
                 if current.lines:
                     self._transition(db, current, "paused")
                 else:

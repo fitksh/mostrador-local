@@ -95,7 +95,7 @@ class PausedOrdersDialog(simpledialog.Dialog):
 
 
 class CartWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, get_sale_context, verify_electronic):
+    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, arca):
         super().__init__(parent)
         self.withdraw()
         self.title("Carrito · Mostral")
@@ -106,8 +106,7 @@ class CartWindow(tk.Toplevel):
         self.catalog = catalog
         self.cart = cart
         self.checkout = CheckoutStore(cart.store)
-        self.get_sale_context = get_sale_context
-        self.verify_electronic = verify_electronic
+        self.arca = arca
         self.query = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         self.status = tk.StringVar(self)
@@ -254,17 +253,19 @@ class CartWindow(tk.Toplevel):
         if not self.cart.lines:
             return "break"
         try:
-            context = self.get_sale_context()
+            pending = self.arca.credit_checkout.pending(self.cart.order.id)
+            context = None if pending else self.arca.sale_context()
             revision = self.catalog.revision()
-            if revision is None or not revision.is_sales:
+            if pending is None and (revision is None or not revision.is_sales):
                 raise CartError("Para guardar la venta necesitás un catálogo de venta válido.")
-            dialog = CheckoutDialog(self, self.cart.order, self.checkout, context, self.get_sale_context,
-                                    revision.revision, self.verify_electronic)
+            dialog = CheckoutDialog(self, self.cart.order, self.checkout, context,
+                                    revision.revision if revision else None, self.arca, pending=pending)
             if dialog.result is not None:
                 receipt = dialog.result
                 self.cart.sale_completed()
+                status = dialog.credit_status or "Pendiente de envío."
                 self.order_changed(f"Venta #{receipt.operation_id[:8].upper()} guardada. "
-                                   f"Vuelto {money(receipt.change)}. Pendiente de envío.")
+                                   f"Vuelto {money(receipt.change)}. {status}")
         except (CartError, sqlite3.Error) as error:
             self.show_cart_error(error)
         return "break"

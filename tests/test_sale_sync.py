@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from mostrador.arca import ArcaError, ArcaProblem, OfflineCash
@@ -45,7 +45,9 @@ class SalesSyncTests(unittest.TestCase):
             DraftStore._create_draft_schema(db)
             create_checkout_schema(db)
             db.execute("PRAGMA user_version = 2")
-        sale = self.saved(drafts)
+        # Reproduce a sale saved before the online credit lock existed.
+        with patch.object(CheckoutStore, "_check_not_submitted"):
+            sale = self.saved(drafts)
         drafts = DraftStore(self.path)
         outbox = SaleOutbox(drafts, clock=lambda: self.now)
         delivery = outbox.claim(self.session.info)
