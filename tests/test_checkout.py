@@ -169,7 +169,7 @@ class CheckoutTests(unittest.TestCase):
         paused = self.drafts.paused()
         active = self.add_order("22")
         with closing(self.drafts.connect()) as db, db:
-            for table in ("cash_pause", "cash_operation", "credit_operation", "sale_outbox", "local_sale",
+            for table in ("sale_billing", "cash_pause", "cash_operation", "credit_operation", "sale_outbox", "local_sale",
                           "electronic_attempt"):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version = 1")

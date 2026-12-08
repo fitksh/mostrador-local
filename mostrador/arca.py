@@ -23,6 +23,7 @@ POS_PREFIX = "/api/mostral/pos/v1/"
 SESSION_PATH = POS_PREFIX + "session"
 TIMEOUT = 5
 MAX_RESPONSE = 32 * 1024
+MAX_PDF_RESPONSE = 8 * 1024 * 1024
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
@@ -199,10 +200,14 @@ class ArcaClient:
     def logout(self, session: LoginSession) -> None:
         self.request("DELETE", SESSION_PATH, 204, operator_token=session.token)
 
+    def download_pdf(self, path, session):
+        return self.request("GET", path, 200, operator_token=session.token, error_details=True,
+                            max_response=MAX_PDF_RESPONSE, pdf=True)
+
     def request(self, method, path, expected, *, body=None, operator_token=None, errors=None,
-                error_details=False, max_response=MAX_RESPONSE):
+                error_details=False, max_response=MAX_RESPONSE, pdf=False):
         url = urlsplit(self.station.origin)
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/pdf" if pdf else "application/json"}
         if path.startswith(POS_PREFIX):
             headers["X-Mostral-Station-Token"] = self.station.token
         if operator_token is not None:
@@ -228,7 +233,7 @@ class ArcaClient:
                 try:
                     conn.request(method, path, body=payload, headers=headers)
                     with conn.getresponse() as response:
-                        result = self._read_response(response, expected, errors, error_details, max_response)
+                        result = self._read_response(response, expected, errors, error_details, max_response, pdf)
                 finally:
                     deadline.cancel()
                 if expired.is_set():
@@ -247,7 +252,7 @@ class ArcaClient:
             raise
 
     @staticmethod
-    def _read_response(response, expected, errors=None, error_details=False, max_response=MAX_RESPONSE):
+    def _read_response(response, expected, errors=None, error_details=False, max_response=MAX_RESPONSE, pdf=False):
         statuses = (expected,) if isinstance(expected, int) else expected
         if response.status not in statuses:
             if errors and response.status in errors:
@@ -268,6 +273,12 @@ class ArcaClient:
             raise ArcaError(problem, status=response.status, code=code)
         if response.status == 204:
             return None
+        if pdf:
+            content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+            data = response.read(max_response + 1)
+            if content_type != "application/pdf" or len(data) > max_response or not data.startswith(b"%PDF-"):
+                raise ArcaError(ArcaProblem.RESPONSE)
+            return data
         return ArcaClient._read_json(response, max_response)
 
     @staticmethod
