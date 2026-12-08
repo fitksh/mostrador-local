@@ -14,10 +14,11 @@ from tkinter import filedialog, font, messagebox, ttk
 from PIL import Image, ImageTk
 
 from mostrador.arca_panel import ArcaPanel
-from mostrador.branding import APP_NAME
+from mostrador.branding import APP_NAME, OPERATIONS_FILENAME
 from mostrador.cart_window import CartWindow
 from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
 from mostrador.credentials import CredentialError
+from mostrador.drafts import DraftCart, DraftError, DraftStore
 from mostrador.install_update import launch_update
 from mostrador.labels import LabelWindow
 from mostrador.photos import PhotoWindow, read_photo
@@ -524,7 +525,13 @@ class CounterWindow:
 
     def open_cart(self, _event=None):
         if self.cart_window is None:
-            self.cart_window = CartWindow(self.root, self.catalog)
+            try:
+                cart = DraftCart(DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME)))
+            except (DraftError, sqlite3.Error) as error:
+                messagebox.showerror("Carrito", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",
+                                     parent=self.root)
+                return "break"
+            self.cart_window = CartWindow(self.root, self.catalog, cart)
         self.cart_window.show()
         return "break"
 

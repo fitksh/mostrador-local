@@ -53,7 +53,15 @@ Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisió
 
 En **Favoritos**, asigná la ficha seleccionada a una tecla entre `F5` y `F8`. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
 
-Con `F3` accedés a **Venta rápida**. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes. El carrito dura mientras Mostral esté abierto.
+Con `F3` accedés a **Venta rápida**. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes.
+
+### Pausar y recuperar pedidos
+
+**Pausar** guarda el pedido actual y deja el carrito listo para otro cliente. En **Pedidos pausados** podés identificar cada pedido por su número, primer renglón, hora e importe. Si ya hay otro pedido con renglones, **Pausar actual y recuperar** guarda ese pedido y recupera el seleccionado en una sola operación.
+
+Mostral guarda cada cambio de renglones al momento y recupera el pedido en curso al volver a abrir el carrito, incluso después de un cierre inesperado. Conserva el número, las cantidades, los pesos y los precios acordados aunque se actualice o se reponga el catálogo. `Ctrl+Z` permite deshacer cambios del pedido abierto hasta que lo pauses, cambies de pedido o cierres Mostral. **Cancelar pedido** pide confirmación y descarta el borrador activo o el seleccionado en la lista. Los borradores no generan ventas ni movimientos de caja.
+
+Los pedidos del puesto se guardan en `datos\operativa.sqlite3`, junto a `datos\catalogo.sqlite3` dentro del perfil de Windows de Mostral. **Guardar respaldo** y **Restaurar catálogo** operan sobre el catálogo. Para copiar la base de pedidos, cerrá Mostral y respaldá también `operativa.sqlite3`.
 
 ### Vender por peso con Aura
 

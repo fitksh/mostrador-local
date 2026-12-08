@@ -1,0 +1,221 @@
+"""Borradores del puesto, independientes del catálogo y de las ventas."""
+
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
+
+from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
+
+
+class DraftError(CartError):
+    """La operación no se puede aplicar al estado actual del pedido."""
+
+
+@dataclass(frozen=True)
+class DraftOrder:
+    id: str
+    revision: int
+    updated_at: str
+    lines: tuple[CartLine, ...]
+
+    @property
+    def total(self) -> Decimal:
+        return lines_total(self.lines)
+
+
+class DraftStore:
+    def __init__(self, path: Path):
+        self.path = path
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            version, = db.execute("PRAGMA user_version").fetchone()
+            if version == 1:
+                return
+            if version != 0:
+                raise DraftError("Esta base operativa requiere una versión más nueva de Mostral.")
+            db.execute("""
+                CREATE TABLE draft_order (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('active', 'paused')),
+                    revision INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            db.execute("CREATE UNIQUE INDEX one_active_draft ON draft_order(state) WHERE state = 'active'")
+            db.execute("""
+                CREATE TABLE draft_line (
+                    order_id TEXT NOT NULL REFERENCES draft_order(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    product_id INTEGER,
+                    product_name TEXT,
+                    presentation TEXT,
+                    internal_code TEXT,
+                    catalog_revision TEXT,
+                    sale_mode TEXT,
+                    category_id INTEGER NOT NULL,
+                    category_name TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    reference_price TEXT NOT NULL,
+                    price_base TEXT,
+                    quantity INTEGER NOT NULL CHECK (quantity > 0),
+                    net_grams INTEGER CHECK (net_grams > 0),
+                    PRIMARY KEY (order_id, position)
+                )
+            """)
+            db.execute("PRAGMA user_version = 1")
+
+    def connect(self):
+        db = sqlite3.connect(self.path)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    @staticmethod
+    def _read_order(db, header) -> DraftOrder:
+        order_id, revision, updated_at = header
+        rows = db.execute("""
+            SELECT product_id, product_name, presentation, internal_code, catalog_revision, sale_mode,
+                   category_id, category_name, description, reference_price, price_base, quantity, net_grams
+            FROM draft_line WHERE order_id = ? ORDER BY position
+        """, (order_id,))
+        lines = []
+        for row in rows:
+            product = ProductSnapshot(*row[:6]) if row[0] is not None else None
+            category_id, category_name, description, price, base, quantity, grams = row[6:]
+            lines.append(CartLine(product, category_id, category_name, description, Decimal(price), base, quantity, grams))
+        return DraftOrder(order_id, revision, updated_at, tuple(lines))
+
+    def active(self) -> DraftOrder | None:
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            header = db.execute("SELECT id, revision, updated_at FROM draft_order WHERE state = 'active'").fetchone()
+            return self._read_order(db, header) if header is not None else None
+
+    def paused(self) -> list[DraftOrder]:
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            headers = db.execute("""
+                SELECT id, revision, updated_at FROM draft_order
+                WHERE state = 'paused' ORDER BY updated_at DESC, id
+            """)
+            return [self._read_order(db, header) for header in headers]
+
+    @staticmethod
+    def _check_active(db, order: DraftOrder | None):
+        current = db.execute("SELECT id, revision FROM draft_order WHERE state = 'active'").fetchone()
+        expected = (order.id, order.revision) if order is not None else None
+        if current != expected:
+            raise DraftError("El pedido en curso cambió en otra ventana. Volvé a abrir el carrito.")
+
+    @staticmethod
+    def _check_paused(db, order: DraftOrder):
+        if db.execute("""
+            SELECT 1 FROM draft_order WHERE id = ? AND revision = ? AND state = 'paused'
+        """, (order.id, order.revision)).fetchone() is None:
+            raise DraftError("El pedido pausado cambió. Volvé a abrir la lista.")
+
+    @staticmethod
+    def _transition(db, order: DraftOrder, state: str) -> DraftOrder:
+        updated = replace(order, revision=order.revision + 1, updated_at=datetime.now(timezone.utc).isoformat())
+        db.execute("UPDATE draft_order SET state = ?, revision = ?, updated_at = ? WHERE id = ?",
+                   (state, updated.revision, updated.updated_at, updated.id))
+        return updated
+
+    @staticmethod
+    def _line_row(order_id, position, line):
+        product = line.product
+        snapshot = (None,) * 6 if product is None else (
+            product.id, product.name, product.presentation, product.internal_code,
+            product.catalog_revision, product.sale_mode,
+        )
+        return (order_id, position, *snapshot, line.category_id, line.category_name, line.description,
+                str(line.reference_price), line.price_base, line.quantity, line.net_grams)
+
+    def save_active(self, order: DraftOrder | None, lines: tuple[CartLine, ...]) -> DraftOrder:
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_active(db, order)
+            if order is None:
+                order = DraftOrder(uuid4().hex, 1, datetime.now(timezone.utc).isoformat(), lines)
+                db.execute("INSERT INTO draft_order VALUES (?, 'active', ?, ?)",
+                           (order.id, order.revision, order.updated_at))
+            else:
+                order = self._transition(db, replace(order, lines=lines), "active")
+                db.execute("DELETE FROM draft_line WHERE order_id = ?", (order.id,))
+            db.executemany("""
+                INSERT INTO draft_line (
+                    order_id, position, product_id, product_name, presentation, internal_code, catalog_revision,
+                    sale_mode, category_id, category_name, description, reference_price, price_base, quantity, net_grams
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (self._line_row(order.id, position, line) for position, line in enumerate(lines)))
+        return order
+
+    def pause(self, order: DraftOrder):
+        if not order.lines:
+            raise DraftError("Agregá un renglón antes de pausar el pedido.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_active(db, order)
+            self._transition(db, order, "paused")
+
+    def recover(self, current: DraftOrder | None, order: DraftOrder) -> DraftOrder:
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_active(db, current)
+            self._check_paused(db, order)
+            if current is not None:
+                if current.lines:
+                    self._transition(db, current, "paused")
+                else:
+                    db.execute("DELETE FROM draft_order WHERE id = ?", (current.id,))
+            return self._transition(db, order, "active")
+
+    def cancel(self, order: DraftOrder, *, paused: bool = False):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if paused:
+                self._check_paused(db, order)
+            else:
+                self._check_active(db, order)
+            db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))
+
+
+class DraftCart(Cart):
+    def __init__(self, store: DraftStore):
+        super().__init__()
+        self.store = store
+        self.order = None
+        self.reload()
+
+    def _load(self, order: DraftOrder | None):
+        self.order = order
+        self.lines = order.lines if order is not None else ()
+        self.history.clear()
+
+    def reload(self) -> bool:
+        current = self.store.active()
+        if current == self.order:
+            return False
+        self._load(current)
+        return True
+
+    def _set_lines(self, lines: tuple[CartLine, ...]):
+        self.order = self.store.save_active(self.order, lines)
+        super()._set_lines(lines)
+
+    def pause(self):
+        if self.order is None:
+            raise DraftError("El carrito está vacío.")
+        self.store.pause(self.order)
+        self._load(None)
+
+    def recover(self, order: DraftOrder):
+        self._load(self.store.recover(self.order, order))
+
+    def cancel_active(self):
+        if self.order is not None:
+            self.store.cancel(self.order)
+            self._load(None)

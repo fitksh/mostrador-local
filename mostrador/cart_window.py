@@ -2,10 +2,12 @@
 
 import sqlite3
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from datetime import datetime
+from tkinter import messagebox, simpledialog, ttk
 
-from mostrador.cart import MAX_UNITS, Cart, CartError, money, product_line
+from mostrador.cart import MAX_UNITS, CartError, money, product_line
 from mostrador.catalog import SALE_UNITS, Catalog, format_price
+from mostrador.drafts import DraftCart
 from mostrador.scale import ScaleError
 from mostrador.scale_panel import ScalePanel, weight_text
 
@@ -17,8 +19,81 @@ def caption(name: str, presentation: str) -> str:
     return f"{name} · {presentation}" if presentation and presentation != name else name
 
 
+def order_number(order):
+    return f"#{order.id[:8].upper()}"
+
+
+def confirm_cancel(parent, order):
+    return messagebox.askyesno(
+        "Cancelar pedido", f"¿Cancelar el pedido {order_number(order)} de {money(order.total)}?",
+        default=messagebox.NO, parent=parent,
+    )
+
+
+class PausedOrdersDialog(simpledialog.Dialog):
+    def __init__(self, parent, orders, *, has_current):
+        self.orders = {order.id: order for order in orders}
+        self.has_current = has_current
+        super().__init__(parent, title="Pedidos pausados")
+
+    def body(self, parent):
+        columns = (
+            ("number", "Pedido", 94, "w"), ("summary", "Primer renglón", 205, "w"),
+            ("time", "Pausado", 105, "center"), ("total", "Total", 105, "e"),
+        )
+        self.table = ttk.Treeview(parent, columns=[column[0] for column in columns],
+                                  show="headings", selectmode="browse", height=8)
+        for key, label, width, anchor in columns:
+            self.table.heading(key, text=label, anchor=anchor)
+            self.table.column(key, width=width, minwidth=55, anchor=anchor)
+        scroll = ttk.Scrollbar(parent, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.table.pack(side="left", fill="both", expand=True)
+        for order in self.orders.values():
+            line = order.lines[0]
+            paused_at = datetime.fromisoformat(order.updated_at).astimezone().strftime("%d/%m %H:%M")
+            self.table.insert("", "end", iid=order.id, values=(
+                order_number(order), line.description or line.category_name, paused_at, money(order.total),
+            ))
+        first = next(iter(self.orders))
+        self.table.selection_set(first)
+        self.table.focus(first)
+        self.table.bind("<Double-1>", self.recover_row)
+        return self.table
+
+    def buttonbox(self):
+        buttons = ttk.Frame(self, padding=(5, 0, 5, 5))
+        buttons.pack(fill="x")
+        text = "Pausar actual y recuperar" if self.has_current else "Recuperar"
+        self.recover_button = ttk.Button(buttons, text=text, command=self.ok)
+        self.recover_button.pack(side="left")
+        self.cancel_button = ttk.Button(buttons, text="Cancelar pedido…", command=self.cancel_order)
+        self.cancel_button.pack(side="left", padx=6)
+        ttk.Button(buttons, text="Cerrar", command=self.cancel).pack(side="right")
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def recover_row(self, event):
+        if self.table.identify_row(event.y):
+            self.ok()
+
+    def validate(self):
+        return bool(self.table.selection())
+
+    def apply(self):
+        self.result = self.orders[self.table.selection()[0]], False
+
+    def cancel_order(self):
+        if selection := self.table.selection():
+            order = self.orders[selection[0]]
+            if confirm_cancel(self, order):
+                self.result = order, True
+                self.cancel()
+
+
 class CartWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, catalog: Catalog):
+    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart):
         super().__init__(parent)
         self.withdraw()
         self.title("Carrito · Mostral")
@@ -27,11 +102,12 @@ class CartWindow(tk.Toplevel):
         self.geometry(f"{min(960, self.winfo_screenwidth() - 48)}x{min(500, self.winfo_screenheight() - 85)}")
         self.protocol("WM_DELETE_WINDOW", self.withdraw)
         self.catalog = catalog
-        self.cart = Cart()
+        self.cart = cart
         self.query = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         self.status = tk.StringVar(self)
         self.total = tk.StringVar(self)
+        self.order_label = tk.StringVar(self)
         self.amount = tk.StringVar(self)
         self.description = tk.StringVar(self)
         self.results = {}
@@ -103,8 +179,17 @@ class CartWindow(tk.Toplevel):
         for entry in (self.amount_entry, description_entry):
             entry.bind("<Return>", self.add_open)
         ttk.Button(quick, text="Agregar", command=self.add_open).grid(row=0, column=6)
+        orders = ttk.Frame(body)
+        orders.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(orders, textvariable=self.order_label).pack(side="left")
+        self.cancel_order_button = ttk.Button(orders, text="Cancelar pedido…", command=self.cancel_active)
+        self.cancel_order_button.pack(side="right")
+        self.paused_button = ttk.Button(orders, text="Pedidos pausados…", command=self.show_paused)
+        self.paused_button.pack(side="right", padx=6)
+        self.pause_button = ttk.Button(orders, text="Pausar", command=self.pause)
+        self.pause_button.pack(side="right")
         ttk.Label(body, textvariable=self.status, wraplength=670).grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0),
+            row=6, column=0, columnspan=2, sticky="w", pady=(6, 0),
         )
         self.bind("<Control-f>", self.focus_search)
         self.bind("<Control-z>", self.undo)
@@ -113,6 +198,8 @@ class CartWindow(tk.Toplevel):
             self.bind(f"<F{slot}>", lambda _event, key=slot: self.add_favorite(key))
         self.query.trace_add("write", self.search_changed)
         self.refresh_lines()
+        if self.cart.lines:
+            self.status.set("Se recuperó el pedido en curso.")
 
     @staticmethod
     def make_table(parent, column, columns):
@@ -129,11 +216,74 @@ class CartWindow(tk.Toplevel):
         return tree
 
     def show(self):
+        try:
+            if self.cart.reload():
+                self.order_changed("Se actualizó el pedido en curso.")
+        except sqlite3.Error as error:
+            self.show_cart_error(error)
         self.refresh_search(keep_selection=True)
         self.refresh_categories()
         self.deiconify()
         self.lift()
         self.focus_search()
+
+    def show_cart_error(self, error):
+        if isinstance(error, sqlite3.Error):
+            self.status.set("No se pudo guardar o leer el pedido. Volvé a intentar.")
+        else:
+            self.status.set(str(error))
+
+    def order_changed(self, message):
+        self.clear_search()
+        self.amount.set("")
+        self.description.set("")
+        self.lines.selection_remove(*self.lines.selection())
+        self.refresh_lines()
+        self.status.set(message)
+        self.focus_search()
+
+    def pause(self):
+        order = self.cart.order
+        if order is None:
+            return
+        try:
+            self.cart.pause()
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
+        else:
+            self.order_changed(f"Pedido {order_number(order)} pausado.")
+
+    def cancel_active(self):
+        order = self.cart.order
+        if order is None or not confirm_cancel(self, order):
+            return
+        try:
+            self.cart.cancel_active()
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
+        else:
+            self.order_changed(f"Pedido {order_number(order)} cancelado.")
+
+    def show_paused(self):
+        try:
+            orders = self.cart.store.paused()
+            if not orders:
+                self.status.set("No hay pedidos pausados.")
+                return
+            dialog = PausedOrdersDialog(self, orders, has_current=bool(self.cart.lines))
+            if dialog.result is None:
+                return
+            order, cancel = dialog.result
+            if cancel:
+                self.cart.store.cancel(order, paused=True)
+                self.status.set(f"Pedido {order_number(order)} cancelado.")
+                self.focus_search()
+                return
+            self.cart.recover(order)
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
+        else:
+            self.order_changed(f"Pedido {order_number(order)} recuperado.")
 
     def map_scale(self, event):
         if event.widget is self:
@@ -230,8 +380,8 @@ class CartWindow(tk.Toplevel):
                 self.status.set("Prepará la pesada y pulsá Enter en Buscar para capturar.")
                 return self.focus_search()
             index = self.cart.add_product(row)
-        except CartError as error:
-            self.status.set(str(error))
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
             if self.focus_get() == self.search:
                 self.focus_search()
         else:
@@ -255,8 +405,8 @@ class CartWindow(tk.Toplevel):
         try:
             grams = self.scale.current_grams()
             index = self.cart.add_weight(current, grams)
-        except (CartError, ScaleError) as error:
-            self.status.set(str(error))
+        except (CartError, ScaleError, sqlite3.Error) as error:
+            self.show_cart_error(error)
             return
         self.scale.mark_captured()
         self.added(index)
@@ -298,8 +448,8 @@ class CartWindow(tk.Toplevel):
         category_name = self.catalog.sale_categories().get(category_id, "")
         try:
             index = self.cart.add_open(category_id, category_name, self.amount.get(), self.description.get())
-        except CartError as error:
-            self.status.set(str(error))
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
             if not category_name:
                 self.focus_open()
         else:
@@ -377,6 +527,10 @@ class CartWindow(tk.Toplevel):
             self.lines.focus(item)
             self.lines.see(item)
         self.total.set(f"Total {money(self.cart.total)}")
+        order = self.cart.order
+        self.order_label.set(f"Pedido {order_number(order)}" if order is not None else "Nuevo pedido")
+        self.pause_button.state(["!disabled"] if self.cart.lines else ["disabled"])
+        self.cancel_order_button.state(["!disabled"] if order is not None else ["disabled"])
         self.update_line_buttons()
 
     def selected_line(self):
@@ -403,22 +557,34 @@ class CartWindow(tk.Toplevel):
             )
             self.lines.focus_set()
             if quantity is not None:
-                self.cart.set_quantity(index, quantity)
-                self.refresh_lines()
-                self.status.set("Cantidad actualizada.")
+                try:
+                    self.cart.set_quantity(index, quantity)
+                except (CartError, sqlite3.Error) as error:
+                    self.show_cart_error(error)
+                else:
+                    self.refresh_lines()
+                    self.status.set("Cantidad actualizada.")
         return "break"
 
     def remove_selected(self, _event=None):
         index = self.selected_line()
         if index is not None:
-            self.cart.remove(index)
-            self.refresh_lines()
-            self.status.set("Renglón quitado. Ctrl+Z para deshacer.")
+            try:
+                self.cart.remove(index)
+            except (CartError, sqlite3.Error) as error:
+                self.show_cart_error(error)
+            else:
+                self.refresh_lines()
+                self.status.set("Renglón quitado. Ctrl+Z para deshacer.")
         return "break"
 
     def undo(self, _event=None):
         if self.cart.history:
-            self.cart.undo()
-            self.refresh_lines()
-            self.status.set("Último cambio deshecho.")
+            try:
+                self.cart.undo()
+            except (CartError, sqlite3.Error) as error:
+                self.show_cart_error(error)
+            else:
+                self.refresh_lines()
+                self.status.set("Último cambio deshecho.")
         return "break"

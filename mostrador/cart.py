@@ -1,4 +1,4 @@
-"""Carrito en memoria y datos de catálogo fijados al agregar."""
+"""Operaciones del carrito y datos de catálogo fijados al agregar."""
 
 import re
 from dataclasses import dataclass, replace
@@ -48,6 +48,10 @@ class CartLine:
         return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def lines_total(lines: tuple[CartLine, ...]) -> Decimal:
+    return sum((line.amount for line in lines), Decimal("0.00"))
+
+
 def product_line(row) -> CartLine:
     if row is None:
         raise CartError("El producto ya no está en el catálogo.")
@@ -76,7 +80,7 @@ class Cart:
 
     @property
     def total(self) -> Decimal:
-        return sum((line.amount for line in self.lines), Decimal("0.00"))
+        return lines_total(self.lines)
 
     def add_product(self, row) -> int:
         line = product_line(row)
@@ -125,7 +129,8 @@ class Cart:
 
     def undo(self) -> None:
         if self.history:
-            self.lines = self.history.pop()
+            self._set_lines(self.history[-1])
+            self.history.pop()
 
     def _append(self, line: CartLine) -> int:
         index = len(self.lines)
@@ -133,5 +138,9 @@ class Cart:
         return index
 
     def _save(self, lines: tuple[CartLine, ...]) -> None:
-        self.history.append(self.lines)
+        previous = self.lines
+        self._set_lines(lines)
+        self.history.append(previous)
+
+    def _set_lines(self, lines: tuple[CartLine, ...]) -> None:
         self.lines = lines
