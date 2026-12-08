@@ -9,12 +9,14 @@ from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed
 
 
 class CheckoutDialog(simpledialog.Dialog):
-    def __init__(self, parent, order, store, context, get_context, catalog_revision):
+    def __init__(self, parent, order, store, context, get_context, catalog_revision, verify_electronic):
         self.order = order
         self.store = store
         self.context = context
         self.get_context = get_context
         self.catalog_revision = catalog_revision
+        self.verify_electronic = verify_electronic
+        self.verifying = False
         self.attempts = store.attempts(order.id)
         super().__init__(parent, title="Cobrar · Mostral")
 
@@ -25,6 +27,8 @@ class CheckoutDialog(simpledialog.Dialog):
         self.summary = tk.StringVar(self)
         self.error = tk.StringVar(self)
         self.pending_text = tk.StringVar(self)
+        if self.context.offline:
+            ttk.Label(parent, text="Sin conexión a ARCA · Sólo efectivo").pack(anchor="w")
         ttk.Label(parent, text=f"Total {money(self.order.total)}", font=("Segoe UI", 16, "bold")).pack(anchor="w")
         ttk.Label(parent, text=f"Pedido #{self.order.id[:8].upper()} · Turno {self.context.business_date:%d/%m/%Y}").pack(anchor="w")
 
@@ -106,7 +110,10 @@ class CheckoutDialog(simpledialog.Dialog):
         self.error.set("")
         credited = confirmed_electronic(self.attempts)
         balance = self.order.total - credited
-        self.register_button.state(["!disabled"] if balance > ZERO else ["disabled"])
+        online = not self.context.offline and not self.verifying
+        self.register_button.state(["!disabled"] if online and balance > ZERO else ["disabled"])
+        for button in (self.credit_button, self.discard_button):
+            button.state(["!disabled"] if online else ["disabled"])
         summary = f"Electrónico confirmado {money(credited)}"
         try:
             due, change = cash_summary(balance, self.cash_received())
@@ -117,13 +124,37 @@ class CheckoutDialog(simpledialog.Dialog):
         else:
             change_text = "—" if self.pending else money(change)
             summary += f"\nSaldo {money(due)}    Vuelto {change_text}"
-            can_save = self.order.total > ZERO and self.pending is None and due == ZERO
+            can_save = (self.order.total > ZERO and self.pending is None and due == ZERO and not self.verifying
+                        and (online or not self.attempts))
         self.summary.set(summary)
         self.confirm_button.state(["!disabled"] if can_save else ["disabled"])
 
     def check_context(self):
-        if self.get_context() != self.context:
+        current = self.get_context()
+        if current != self.context:
             raise CartError("Cambió el puesto, el operador o el turno. Volvé a abrir Cobrar.")
+        return current
+
+    def with_electronic_verification(self, action):
+        if self.verifying:
+            return
+        self.verifying = True
+        self.render_summary()
+        self.error.set("Verificando conexión con ARCA…")
+
+        def accept():
+            if self.winfo_exists():
+                self.verifying = False
+                self.render_summary()
+                action()
+
+        def reject(message):
+            if self.winfo_exists():
+                self.verifying = False
+                self.render_summary()
+                self.error.set(message)
+
+        self.verify_electronic(accept, reject)
 
     def show_error(self, error):
         if isinstance(error, sqlite3.Error):
@@ -133,8 +164,7 @@ class CheckoutDialog(simpledialog.Dialog):
 
     def change_payments(self, operation):
         try:
-            self.check_context()
-            operation()
+            operation(self.check_context())
             self.attempts = self.store.attempts(self.order.id)
         except (CartError, sqlite3.Error) as error:
             self.show_error(error)
@@ -145,15 +175,21 @@ class CheckoutDialog(simpledialog.Dialog):
         return True
 
     def register(self):
+        self.with_electronic_verification(self.register_verified)
+
+    def register_verified(self):
         method = tuple(ELECTRONIC_METHODS)[self.method.current()]
-        if self.change_payments(lambda: self.store.start_attempt(
-            self.order, self.context, method, read_amount(self.electronic_amount.get()),
+        if self.change_payments(lambda context: self.store.start_attempt(
+            self.order, context, method, read_amount(self.electronic_amount.get()),
         )):
             self.reference_entry.focus_set()
 
     def credit(self):
-        if self.pending is not None and self.change_payments(lambda: self.store.resolve_attempt(
-            self.order, self.context, self.pending.id, self.reference.get(),
+        self.with_electronic_verification(self.credit_verified)
+
+    def credit_verified(self):
+        if self.pending is not None and self.change_payments(lambda context: self.store.resolve_attempt(
+            self.order, context, self.pending.id, self.reference.get(),
         )):
             self.cash_entry.focus_set()
 
@@ -162,13 +198,21 @@ class CheckoutDialog(simpledialog.Dialog):
             "Descartar intento", "¿Verificaste que el pago no se acreditó?", default=messagebox.NO, parent=self,
         ):
             return
-        self.change_payments(lambda: self.store.resolve_attempt(self.order, self.context, self.pending.id, None))
+        self.with_electronic_verification(lambda: self.change_payments(
+            lambda context: self.store.resolve_attempt(self.order, context, self.pending.id, None),
+        ))
 
     def save(self):
+        if self.attempts:
+            self.with_electronic_verification(self.save_verified)
+        else:
+            self.save_verified()
+
+    def save_verified(self):
         try:
-            self.check_context()
             self.result = self.store.confirm(
-                self.order, self.context, self.cash_received(), self.catalog_revision, displayed_attempts=self.attempts,
+                self.order, self.check_context(), self.cash_received(), self.catalog_revision,
+                displayed_attempts=self.attempts,
             )
         except (CartError, sqlite3.Error) as error:
             self.show_error(error)

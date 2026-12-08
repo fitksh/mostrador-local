@@ -1,0 +1,207 @@
+"""Cola de ventas confirmadas localmente y conciliación con ARCA."""
+
+import json
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import timezone
+from time import time
+
+from mostrador.arca import POS_PREFIX, ArcaError, ArcaProblem, _timestamp
+from mostrador.cart import WEIGHT_BASE_GRAMS
+
+
+NETWORK_DOWN = frozenset((ArcaProblem.CONNECTION, ArcaProblem.TIMEOUT))
+SALES_PATH = POS_PREFIX + "sales"
+OPERATIONS_PATH = POS_PREFIX + "operations"
+SALE_DETAIL_LIMIT = 512 * 1024
+REVIEW_MESSAGES = {
+    "operation_id_conflict": "ARCA registró otro contenido para este ID.",
+    "reconciliation_required": "ARCA requiere conciliar el turno, la hora o la secuencia de esta venta.",
+    "electronic_unverified": "ARCA no pudo verificar la acreditación electrónica.",
+    "offline_cash_window": "ARCA no pudo validar la autorización para efectivo de origen.",
+    "invalid_local_sale": "Los datos guardados no se pueden enviar al contrato de ventas.",
+    "forbidden": "ARCA denegó esta operación al puesto u operador.",
+    "invalid_request": "ARCA rechazó los datos del comprobante local.",
+    "rejected": "ARCA rechazó la venta. Revisá su ID en ARCA.",
+}
+
+
+def migrate_outbox(db):
+    for column in (
+        "attempts INTEGER NOT NULL DEFAULT 0", "retry_at REAL NOT NULL DEFAULT 0", "command TEXT",
+        "problem TEXT", "received_at TEXT",
+    ):
+        db.execute(f"ALTER TABLE sale_outbox ADD COLUMN {column}")
+    db.execute("""
+        CREATE INDEX sale_outbox_due ON sale_outbox(retry_at, operation_id) WHERE state = 'pending'
+    """)
+    db.execute("CREATE INDEX local_sale_origin ON local_sale(station_id, operator_id)")
+
+
+def _wire_line(line):
+    product = line["product"]
+    result = {"description": line["description"] or line["category_name"], "amount": line["amount"]}
+    if product is None:
+        return dict(result, kind="open", category=line["category_name"])
+    result.update(presentation_id=str(product["id"]), reference_price=line["reference_price"])
+    if line["net_grams"] is not None:
+        return dict(result, kind="weight", net_grams=line["net_grams"],
+                    price_basis_grams=WEIGHT_BASE_GRAMS[line["price_base"]])
+    return dict(result, kind="unit", units=line["quantity"])
+
+
+def _wire_sale(row):
+    operation_id, station_id, operator_id, shift_id, occurred_at, sequence, total, serialized = row
+    snapshot = json.loads(serialized)
+    revision = snapshot["catalog_revision"]
+    if not isinstance(revision, str) or not 1 <= len(revision) <= 160:
+        raise ValueError("Falta la revisión de catálogo")
+    command = dict(operation_id=operation_id, station_id=station_id, operator_id=operator_id, shift_id=shift_id,
+                   occurred_at=occurred_at, station_sale_seq=sequence, catalog_revision=revision, currency="ARS",
+                   total=total, lines=[_wire_line(line) for line in snapshot["lines"]], payments=snapshot["payments"])
+    if snapshot.get("supports_sale_origin"):
+        command["offline_authorization_id"] = snapshot["offline_authorization_id"]
+    return command
+
+
+@dataclass(frozen=True)
+class Delivery:
+    operation_id: str
+    attempts: int
+    command: dict
+
+
+@dataclass(frozen=True)
+class StationSales:
+    station_id: str
+    pending: int
+    review: int
+    last_confirmation: str | None
+
+
+class SaleOutbox:
+    def __init__(self, drafts, *, clock=time):
+        self.drafts = drafts
+        self.clock = clock
+
+    @staticmethod
+    def _due(db, info, now, fields):
+        return db.execute(f"""
+            SELECT {fields}
+            FROM local_sale s JOIN sale_outbox q USING (operation_id)
+            WHERE s.station_id = ? AND s.operator_id = ? AND q.state = 'pending' AND q.retry_at <= ?
+            ORDER BY q.retry_at, s.occurred_at, s.station_sale_seq LIMIT 1
+        """, (str(info.station_id), str(info.operator_id), now)).fetchone()
+
+    def has_due(self, info):
+        with closing(self.drafts.connect()) as db:
+            return self._due(db, info, self.clock(), "1") is not None
+
+    def claim(self, info):
+        now = self.clock()
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._due(db, info, now, """
+                s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
+                s.station_sale_seq, s.total, s.snapshot, q.attempts, q.command
+            """)
+            if row is None:
+                return None
+            operation_id, attempts, serialized = row[0], row[-2] + 1, row[-1]
+            try:
+                command = json.loads(serialized) if serialized is not None else _wire_sale(row[:-2])
+            except (KeyError, TypeError, ValueError):
+                db.execute("UPDATE sale_outbox SET state = 'review', problem = ? WHERE operation_id = ?",
+                           ("invalid_local_sale", operation_id))
+                return None
+            # Persist the exact command and an uncertainty marker before any HTTP request.
+            # A process interruption leaves the next attempt starting with a lookup.
+            delay = min(300, 5 * 2 ** min(attempts - 1, 6))
+            db.execute("""
+                UPDATE sale_outbox SET attempts = ?, retry_at = ?, command = ? WHERE operation_id = ?
+            """, (attempts, now + delay, json.dumps(command, ensure_ascii=False), operation_id))
+        return Delivery(operation_id, attempts, command)
+
+    def finish(self, delivery, *, problem=None, received_at=None, review=False):
+        state = "review" if review else "confirmed" if received_at else "pending"
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("""
+                UPDATE sale_outbox SET state = ?, problem = ?, received_at = ?
+                WHERE operation_id = ? AND attempts = ? AND state = 'pending'
+            """, (state, problem, received_at, delivery.operation_id, delivery.attempts))
+
+    def stations(self):
+        with closing(self.drafts.connect()) as db:
+            return [StationSales(*row) for row in db.execute("""
+                SELECT s.station_id, SUM(q.state = 'pending'), SUM(q.state = 'review'), MAX(q.received_at)
+                FROM local_sale s JOIN sale_outbox q USING (operation_id) GROUP BY s.station_id
+            """)]
+
+    def problems(self, limit=20):
+        with closing(self.drafts.connect()) as db:
+            return db.execute("""
+                SELECT s.station_id, s.operation_id, q.problem
+                FROM local_sale s JOIN sale_outbox q USING (operation_id)
+                WHERE q.problem IS NOT NULL ORDER BY (q.state = 'review') DESC, s.occurred_at DESC LIMIT ?
+            """, (limit,)).fetchall()
+
+
+def _receipt_time(receipt, operation_id):
+    try:
+        kind, origin, resource = (receipt[key] for key in ("operation_type", "operation_id", "resource_id"))
+        received_at = _timestamp(receipt["received_at"])
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ArcaError(ArcaProblem.RESPONSE) from None
+    if origin != operation_id:
+        raise ArcaError(ArcaProblem.RESPONSE)
+    if kind != "sale" or resource != operation_id:
+        raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")
+    return received_at.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _canonical(command):
+    # ARCA adds the optional null customer and serializes UTC as Z.
+    try:
+        return {"customer_id": None, "offline_authorization_id": None, **command,
+                "occurred_at": _timestamp(command["occurred_at"])}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ArcaError(ArcaProblem.RESPONSE) from None
+
+
+def _deliver(transport, delivery, token):
+    options = {"operator_token": token, "error_details": True}
+    operation_id = delivery.operation_id
+    if delivery.attempts > 1:
+        try:
+            receipt = transport.request("GET", f"{OPERATIONS_PATH}/{operation_id}", 200, **options)
+        except ArcaError as error:
+            if (error.status, error.code) != (404, "not_found"):
+                raise
+        else:
+            received_at = _receipt_time(receipt, operation_id)
+            detail = transport.request("GET", f"{SALES_PATH}/{operation_id}", 200,
+                                       max_response=SALE_DETAIL_LIMIT, **options)
+            if _canonical(detail.get("sale")) != _canonical(delivery.command):
+                raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")
+            return received_at
+    receipt = transport.request("POST", SALES_PATH, (201, 200), body=delivery.command, **options)
+    return _receipt_time(receipt, operation_id)
+
+
+def sync_next(outbox, transport, session):
+    if "sell" not in session.info.permissions:
+        return None
+    delivery = outbox.claim(session.info)
+    if delivery is None:
+        return None
+    try:
+        received_at = _deliver(transport, delivery, session.token)
+    except ArcaError as error:
+        retry = (error.code == "operation_in_progress" or error.status in (401, 408, 425, 429)
+                 or (error.status is not None and error.status >= 500)
+                 or (error.status is None and error.code is None))
+        problem = (error.code if error.code in REVIEW_MESSAGES else "rejected") if not retry else error.problem.name
+        outbox.finish(delivery, problem=problem, review=not retry)
+        return error.problem
+    outbox.finish(delivery, received_at=received_at)
+    return None

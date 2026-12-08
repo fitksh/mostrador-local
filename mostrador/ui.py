@@ -22,6 +22,7 @@ from mostrador.drafts import DraftCart, DraftError, DraftStore
 from mostrador.install_update import launch_update
 from mostrador.labels import LabelWindow
 from mostrador.photos import PhotoWindow, read_photo
+from mostrador.sale_sync import SaleOutbox
 from mostrador.sync import CA_FILENAME, SYNC_INTERVAL_MS, SyncError, SyncResult, sync_catalog
 from mostrador.update_panel import UpdatePanel
 from mostrador.updates import UpdateError, installed_version
@@ -51,6 +52,7 @@ class CounterWindow:
         self.marked = set()
         self.labels = None
         self.cart_window = None
+        self.draft_store = None
         self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
@@ -148,7 +150,12 @@ class CounterWindow:
         self.transition_button = ttk.Button(
             sync_area, text="Pasar a catálogo de venta…", command=self.prepare_profile,
         )
-        self.arca = ArcaPanel(frame, catalog.path.parent.parent)
+        try:
+            self.draft_store = DraftStore(catalog.path.with_name(OPERATIONS_FILENAME))
+        except (DraftError, sqlite3.Error):
+            pass
+        outbox = SaleOutbox(self.draft_store) if self.draft_store is not None else None
+        self.arca = ArcaPanel(frame, catalog.path.parent.parent, outbox=outbox)
         self.arca.grid(row=7, sticky="ew", pady=(4, 0))
         install = None
         if installation and version:
@@ -526,12 +533,16 @@ class CounterWindow:
     def open_cart(self, _event=None):
         if self.cart_window is None:
             try:
-                cart = DraftCart(DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME)))
+                if self.draft_store is None:
+                    self.draft_store = DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME))
+                    self.arca.outbox = SaleOutbox(self.draft_store)
+                cart = DraftCart(self.draft_store)
             except (DraftError, sqlite3.Error) as error:
                 messagebox.showerror("Carrito", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",
                                      parent=self.root)
                 return "break"
-            self.cart_window = CartWindow(self.root, self.catalog, cart, self.arca.sale_context)
+            self.cart_window = CartWindow(self.root, self.catalog, cart, self.arca.sale_context,
+                                          self.arca.verify_electronic)
         self.cart_window.show()
         return "break"
 

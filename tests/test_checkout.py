@@ -66,7 +66,8 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(snapshot["lines"][0]["amount"], "34800.00")
             self.assertEqual(snapshot["payments"], [dict(method="cash", amount="34800.00", tendered="40000.00",
                                                         change="5200.00")])
-            self.assertEqual(db.execute("SELECT * FROM sale_outbox").fetchall(), [(receipt.operation_id, "pending")])
+            self.assertEqual(db.execute("SELECT operation_id, state FROM sale_outbox").fetchall(),
+                             [(receipt.operation_id, "pending")])
             for statement in ("UPDATE local_sale SET change = '0'", "DELETE FROM local_sale"):
                 with self.assertRaisesRegex(sqlite3.IntegrityError, "inmutable"):
                     db.execute(statement)

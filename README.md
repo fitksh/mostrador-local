@@ -69,7 +69,14 @@ Con un operador habilitado para vender y **Usar turno vigente** seleccionado en 
 
 Para transferencia, débito, crédito o Mercado Pago, elegí el medio, ingresá el importe y pulsá **Registrar intento**. Comprobá la acreditación en el medio de pago y copiá la referencia completa para confirmarla en el puesto. Podés combinar pagos electrónicos acreditados y efectivo. Si comprobaste que el pago no se acreditó, usá **Descartar intento**. Un intento pendiente se conserva al reabrir Mostral y bloquea el guardado de la venta hasta su resolución. Podés pausar el pedido y volver al cobro en el mismo turno. Mientras el pedido conserve pagos electrónicos, sus renglones y su cancelación quedan protegidos.
 
-**Guardar venta** registra el importe, el detalle de renglones, el reparto, el turno y el envío pendiente en `operativa.sqlite3`. El pedido original se retira en esa misma transacción y su número se conserva en la venta. La acreditación electrónica se registra a partir de la comprobación del operador. El envío a ARCA y el cobro con la LAN caída corresponden a [MOST-20](https://lific.dulceysalado.ar/MOST/issues/MOST-20).
+**Guardar venta** registra el importe, los renglones, los pagos, el turno y el envío pendiente en `operativa.sqlite3`. El pedido se retira en esa misma transacción y su número se conserva en la venta.
+
+### Enviar ventas y trabajar sin conexión
+
+- **Envío de ventas** muestra la cola del puesto, la última confirmación de ARCA y las operaciones para revisar. Mostral envía automáticamente al ingresar con el mismo puesto y operador que realizó la venta. Si se pierde una respuesta, consulta ese ID y verifica el contenido guardado por ARCA. Si hace falta reenviar, conserva el mismo ID, mensaje y cobro. Una venta para revisar conserva su ID y su detalle local para conciliarla.
+- Si falla la LAN durante una sesión, podés guardar efectivo con un turno elegido y la autorización de efectivo vigente que ARCA entregó. El puesto usa su último catálogo de venta válido. Registrar o resolver pagos electrónicos requiere una comprobación de sesión por red y la referencia de una acreditación comprobada. ARCA valida el cobro electrónico al recibir la venta. Las compras fiadas y los abonos requieren conexión.
+- Después de reiniciar, ingresá con el mismo operador para reanudar el envío. Las ventas en efectivo con autorización de origen requieren el soporte de MOST-20 en ARCA. Se conservan el turno, la hora y la revisión de la venta. Si ARCA informa un conflicto, un turno cerrado o una autorización inválida, revisá la operación por su ID antes de hacer otro cobro.
+- Para incluir la cola en el respaldo, cerrá Mostral y copiá también `datos\operativa.sqlite3`. Para comprobar ese respaldo, abrilo en un perfil aislado. El respaldo del catálogo se guarda por separado.
 
 ### Vender por peso con Aura
 

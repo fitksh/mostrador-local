@@ -41,9 +41,11 @@ class ArcaProblem(Enum):
 
 
 class ArcaError(ValueError):
-    def __init__(self, problem: ArcaProblem):
+    def __init__(self, problem: ArcaProblem, *, status=None, code=None):
         super().__init__(problem.value)
         self.problem = problem
+        self.status = status
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,17 @@ class CashShift:
 
 
 @dataclass(frozen=True)
+class OfflineCash:
+    authorization_id: UUID
+    valid_from: datetime
+    valid_until: datetime
+    supports_sale_origin: bool = False
+
+    def valid_at(self, now):
+        return self.valid_from <= now < self.valid_until
+
+
+@dataclass(frozen=True)
 class SessionInfo:
     station_id: UUID
     operator_id: UUID
@@ -117,6 +130,7 @@ class SessionInfo:
     expires_at: datetime
     cash_register_id: UUID | None
     active_cash_shift: CashShift | None
+    offline_cash: OfflineCash | None = None
 
     @classmethod
     def parse(cls, record: dict):
@@ -133,9 +147,20 @@ class SessionInfo:
                 active_shift = CashShift(
                     UUID(shift["shift_id"]), _timestamp(shift["opened_at"]), date.fromisoformat(shift["business_date"]),
                 )
+            expires_at = _timestamp(record["expires_at"])
+            grant = record.get("offline_cash")
+            offline_cash = None
+            if grant is not None:
+                supported = grant.get("supports_sale_origin", False)
+                if type(supported) is not bool:
+                    raise ValueError
+                offline_cash = OfflineCash(UUID(grant["authorization_id"]), _timestamp(grant["valid_from"]),
+                                           _timestamp(grant["valid_until"]), supported)
+                if not offline_cash.valid_from < offline_cash.valid_until <= expires_at:
+                    raise ValueError
             return cls(
                 UUID(record["station_id"]), UUID(record["operator_id"]), frozenset(permissions),
-                _timestamp(record["expires_at"]), UUID(register) if register is not None else None, active_shift,
+                expires_at, UUID(register) if register is not None else None, active_shift, offline_cash,
             )
         except (KeyError, ValueError, TypeError, AttributeError):
             raise ArcaError(ArcaProblem.RESPONSE) from None
@@ -174,7 +199,8 @@ class ArcaClient:
     def logout(self, session: LoginSession) -> None:
         self.request("DELETE", SESSION_PATH, 204, operator_token=session.token)
 
-    def request(self, method, path, expected, *, body=None, operator_token=None, errors=None):
+    def request(self, method, path, expected, *, body=None, operator_token=None, errors=None,
+                error_details=False, max_response=MAX_RESPONSE):
         url = urlsplit(self.station.origin)
         headers = {"Accept": "application/json"}
         if path.startswith(POS_PREFIX):
@@ -184,7 +210,7 @@ class ArcaClient:
         payload = None
         if body is not None:
             headers["Content-Type"] = "application/json"
-            payload = json.dumps(body).encode("utf-8")
+            payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         try:
             context = ssl.create_default_context(cafile=str(self.ca_path) if self.ca_path.exists() else None)
@@ -202,7 +228,7 @@ class ArcaClient:
                 try:
                     conn.request(method, path, body=payload, headers=headers)
                     with conn.getresponse() as response:
-                        result = self._read_response(response, expected, errors)
+                        result = self._read_response(response, expected, errors, error_details, max_response)
                 finally:
                     deadline.cancel()
                 if expired.is_set():
@@ -221,7 +247,7 @@ class ArcaClient:
             raise
 
     @staticmethod
-    def _read_response(response, expected, errors=None):
+    def _read_response(response, expected, errors=None, error_details=False, max_response=MAX_RESPONSE):
         statuses = (expected,) if isinstance(expected, int) else expected
         if response.status not in statuses:
             if errors and response.status in errors:
@@ -231,18 +257,26 @@ class ArcaClient:
             problem = {
                 401: ArcaProblem.AUTH, 403: ArcaProblem.FORBIDDEN, 404: ArcaProblem.ROUTE,
             }.get(response.status, ArcaProblem.SERVICE if response.status >= 500 else ArcaProblem.RESPONSE)
-            raise ArcaError(problem)
+            code = None
+            if error_details:
+                try:
+                    value = ArcaClient._read_json(response).get("code")
+                    if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,64}", value):
+                        code = value
+                except ArcaError:
+                    pass
+            raise ArcaError(problem, status=response.status, code=code)
         if response.status == 204:
             return None
-        return ArcaClient._read_json(response)
+        return ArcaClient._read_json(response, max_response)
 
     @staticmethod
-    def _read_json(response):
+    def _read_json(response, max_response=MAX_RESPONSE):
         if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise ArcaError(ArcaProblem.RESPONSE)
         try:
-            data = response.read(MAX_RESPONSE + 1)
-            if len(data) > MAX_RESPONSE:
+            data = response.read(max_response + 1)
+            if len(data) > max_response:
                 raise ValueError
             result = json.loads(data)
             if not isinstance(result, dict):

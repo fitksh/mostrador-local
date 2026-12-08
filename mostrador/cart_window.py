@@ -95,7 +95,7 @@ class PausedOrdersDialog(simpledialog.Dialog):
 
 
 class CartWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, get_sale_context):
+    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, get_sale_context, verify_electronic):
         super().__init__(parent)
         self.withdraw()
         self.title("Carrito · Mostral")
@@ -107,6 +107,7 @@ class CartWindow(tk.Toplevel):
         self.cart = cart
         self.checkout = CheckoutStore(cart.store)
         self.get_sale_context = get_sale_context
+        self.verify_electronic = verify_electronic
         self.query = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         self.status = tk.StringVar(self)
@@ -255,8 +256,10 @@ class CartWindow(tk.Toplevel):
         try:
             context = self.get_sale_context()
             revision = self.catalog.revision()
+            if revision is None or not revision.is_sales:
+                raise CartError("Para guardar la venta necesitás un catálogo de venta válido.")
             dialog = CheckoutDialog(self, self.cart.order, self.checkout, context, self.get_sale_context,
-                                    revision.revision if revision is not None else None)
+                                    revision.revision, self.verify_electronic)
             if dialog.result is not None:
                 receipt = dialog.result
                 self.cart.sale_completed()

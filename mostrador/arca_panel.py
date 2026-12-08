@@ -1,5 +1,6 @@
 """Tk controls for choosing an ARCA station, operator and active cash shift."""
 
+import sqlite3
 import tkinter as tk
 from datetime import datetime, timezone
 from queue import Empty, SimpleQueue
@@ -12,12 +13,14 @@ from mostrador.checkout import SaleContext
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados_panel import FiadosWindow
+from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
 
 CHECK_INTERVAL_MS = 30_000
+SALES_INTERVAL_MS = 1500
 
 
 class ArcaPanel(ttk.Frame):
-    def __init__(self, parent, profile_directory, *, store=None):
+    def __init__(self, parent, profile_directory, *, store=None, outbox=None):
         super().__init__(parent)
         self.store = StationStore() if store is None else store
         self.ca_path = profile_directory / ARCA_CA_FILENAME
@@ -25,20 +28,30 @@ class ArcaPanel(ttk.Frame):
         self.session = None
         self.selected_shift_id = None
         self.verified = False
+        self.offline = False
         self.logout_pending = False
         self.checked_at = None
         self.connection = "Sin puesto configurado."
         self.session_notice = "Sin sesión"
         self.job = self.poll_timer = self.check_timer = None
+        self.outbox = outbox
+        self.sales_timer = None
         self.dialog = None
         self.fiados = None
         self.editing = False
 
         self.summary = tk.StringVar(self)
         self.detail = tk.StringVar(self)
-        ttk.Label(self, textvariable=self.summary, wraplength=500).pack(side="left")
-        ttk.Button(self, text="Sesión ARCA…", command=self.open_controls).pack(side="right")
-        ttk.Button(self, text="Fiados…", command=self.open_fiados).pack(side="right", padx=(0, 6))
+        self.sales_status = tk.StringVar(self)
+        session_bar = ttk.Frame(self)
+        session_bar.pack(fill="x")
+        ttk.Label(session_bar, textvariable=self.summary, wraplength=450).pack(side="left")
+        ttk.Button(session_bar, text="Sesión ARCA…", command=self.open_controls).pack(side="right")
+        ttk.Button(session_bar, text="Fiados…", command=self.open_fiados).pack(side="right", padx=(0, 6))
+        sales_bar = ttk.Frame(self)
+        sales_bar.pack(fill="x")
+        ttk.Label(sales_bar, textvariable=self.sales_status, wraplength=450).pack(side="left")
+        ttk.Button(sales_bar, text="Envío de ventas…", command=self.open_sales).pack(side="right")
         self.bind("<Destroy>", self.stop)
 
         try:
@@ -51,6 +64,7 @@ class ArcaPanel(ttk.Frame):
                 self.connection = "Pendiente de revisión."
         self.render()
         self.check_timer = self.after_idle(self.scheduled_check)
+        self.sales_timer = self.after_idle(self.scheduled_sales)
 
     @property
     def online_session(self):
@@ -65,16 +79,90 @@ class ArcaPanel(ttk.Frame):
         return shift if shift and shift.shift_id == self.selected_shift_id else None
 
     def sale_context(self):
-        session = self.online_session
-        if session is None or self.logout_pending:
-            raise CartError("Ingresá un operador con sesión ARCA verificada para cobrar.")
+        session = self.session
+        now = datetime.now(timezone.utc)
+        if session is None or self.logout_pending or session.info.expires_at <= now:
+            raise CartError("Ingresá un operador en ARCA para cobrar.")
         info = session.info
         if "sell" not in info.permissions:
             raise CartError("El operador no tiene permiso para vender.")
-        shift = self.selected_shift
-        if shift is None or info.cash_register_id is None:
+        shift = info.active_cash_shift
+        if shift is None or shift.shift_id != self.selected_shift_id or info.cash_register_id is None:
             raise CartError("Elegí Usar turno vigente en Sesión ARCA antes de cobrar.")
-        return SaleContext(info.station_id, info.operator_id, shift.shift_id, info.cash_register_id, shift.business_date)
+        grant = info.offline_cash
+        if not self.verified and (not self.offline or grant is None or not grant.valid_at(now)):
+            raise CartError("Verificá ARCA. La autorización para cobrar efectivo sin conexión no está vigente.")
+        return SaleContext(info.station_id, info.operator_id, shift.shift_id, info.cash_register_id,
+                           shift.business_date, grant, offline=not self.verified)
+
+    def verify_electronic(self, accept, reject):
+        session = self.online_session
+        if session is None or self.client is None:
+            reject("Verificá la conexión con ARCA para operar con pagos electrónicos.")
+        elif self.job is not None:
+            reject("Hay una consulta en curso. Volvé a intentar en unos segundos.")
+        else:
+            client = self.client
+
+            def verified(updated):
+                self.accept_session(updated)
+                if self.online_session is None:
+                    reject("La sesión venció. Volvé a ingresar en ARCA.")
+                else:
+                    accept()
+
+            self.start(lambda: client.refresh(session), verified, reject=lambda problem: reject(problem.value))
+
+    def refresh_sales_status(self):
+        if self.outbox is None:
+            self.sales_status.set("Envío de ventas · Base operativa no disponible.")
+            return
+        try:
+            stations = self.outbox.stations()
+        except sqlite3.Error:
+            self.sales_status.set("Envío de ventas · No se pudo consultar la cola.")
+            return
+        pending = sum(station.pending for station in stations)
+        review = sum(station.review for station in stations)
+        last = max((station.last_confirmation for station in stations if station.last_confirmation), default=None)
+        self.sales_status.set(f"Envío de ventas · Pendientes {pending} · Para revisar {review}"
+                              f" · Última confirmación {_local_confirmation(last)}")
+
+    def open_sales(self):
+        text = [self.sales_status.get()]
+        if self.outbox is not None:
+            try:
+                for station in self.outbox.stations():
+                    text.append(f"Puesto {station.station_id}\nPendientes {station.pending} · "
+                                f"Para revisar {station.review} · {_local_confirmation(station.last_confirmation)}")
+                for station_id, operation_id, problem in self.outbox.problems(limit=10):
+                    notice = REVIEW_MESSAGES.get(problem)
+                    if notice is None and problem in ArcaProblem.__members__:
+                        notice = f"Pendiente de reintento. {ArcaProblem[problem].value}"
+                    if notice:
+                        text.append(f"Venta {operation_id} · Puesto {station_id[:8]}\n{notice}")
+            except sqlite3.Error:
+                text.append("No se pudo leer el detalle de la cola.")
+        messagebox.showinfo("Envío de ventas", "\n\n".join(text), parent=self)
+
+    def scheduled_sales(self):
+        self.refresh_sales_status()
+        session, client = self.online_session, self.client
+        if (self.job is None and self.outbox is not None and client is not None
+                and session is not None and "sell" in session.info.permissions):
+            try:
+                due = self.outbox.has_due(session.info)
+            except sqlite3.Error:
+                due = False
+            if due:
+                self.start(lambda: sync_next(self.outbox, client, session), self.sales_finished,
+                           update_connection=False)
+        self.sales_timer = self.after(SALES_INTERVAL_MS, self.scheduled_sales)
+
+    def sales_finished(self, problem):
+        if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
+            self.connection_lost(problem)
+        self.refresh_sales_status()
 
     def open_controls(self):
         if self.dialog is not None and self.dialog.winfo_exists():
@@ -165,6 +253,7 @@ class ArcaPanel(ttk.Frame):
             return
         self.logout_pending = True
         self.verified = False
+        self.offline = False
         self.selected_shift_id = None
         client, session = self.client, self.session
         self.start(lambda: client.logout(session), lambda _: self.clear_session("Sesión cerrada."))
@@ -173,7 +262,7 @@ class ArcaPanel(ttk.Frame):
         self.session = None
         self.session_notice = notice
         self.selected_shift_id = None
-        self.verified = self.logout_pending = False
+        self.verified = self.logout_pending = self.offline = False
 
     def accept_session(self, session):
         if session.info.expires_at <= datetime.now(timezone.utc):
@@ -181,6 +270,7 @@ class ArcaPanel(ttk.Frame):
             return
         self.session = session
         self.verified = True
+        self.offline = False
         shift = session.info.active_cash_shift
         if shift is None or shift.shift_id != self.selected_shift_id:
             self.selected_shift_id = None
@@ -191,7 +281,7 @@ class ArcaPanel(ttk.Frame):
             self.selected_shift_id = session.info.active_cash_shift.shift_id
             self.render()
 
-    def start(self, operation, accept=None, *, reject=None):
+    def start(self, operation, accept=None, *, reject=None, update_connection=True):
         result = self.job = SimpleQueue()
 
         def run():
@@ -205,38 +295,44 @@ class ArcaPanel(ttk.Frame):
                 result.put((outcome, None))
 
         Thread(target=run, name="mostral-arca", daemon=True).start()
-        self.poll_timer = self.after(75, self.poll, accept, reject)
+        self.poll_timer = self.after(75, self.poll, accept, reject, update_connection)
         self.render()
 
-    def poll(self, accept, reject):
+    def poll(self, accept, reject, update_connection):
         self.poll_timer = None
         try:
             outcome, problem = self.job.get_nowait()
         except Empty:
-            self.poll_timer = self.after(75, self.poll, accept, reject)
+            self.poll_timer = self.after(75, self.poll, accept, reject, update_connection)
             return
         self.job = None
-        self.checked_at = datetime.now().astimezone()
+        if update_connection:
+            self.checked_at = datetime.now().astimezone()
         if problem is None:
-            self.connection = "Disponible por conexión privada."
+            if update_connection:
+                self.connection = "Disponible por conexión privada."
             if accept is not None:
                 accept(outcome)
-        elif reject is None or problem not in (
+        elif update_connection and (reject is None or problem not in (
             ArcaProblem.FORBIDDEN, ArcaProblem.INVALID_REQUEST,
             ArcaProblem.CUSTOMER_CONFLICT, ArcaProblem.CUSTOMER_NOT_FOUND,
-        ):
-            self.connection = problem.value
-            self.verified = False
-            if problem is ArcaProblem.AUTH:
-                if self.logout_pending:
-                    self.clear_session("Sesión sin acceso en ARCA.")
-                elif self.session is not None:
-                    self.clear_session("Sesión vencida o revocada. Volvé a ingresar.")
-                elif accept is not None:
-                    self.session_notice = "Ingreso rechazado. Revisá el puesto y el operador."
+        )):
+            if problem is ArcaProblem.AUTH and self.session is None and accept is not None:
+                self.session_notice = "Ingreso rechazado. Revisá el puesto y el operador."
+            self.connection_lost(problem)
         if problem is not None and reject is not None:
             reject(problem)
         self.render()
+
+    def connection_lost(self, problem):
+        self.connection = problem.value
+        self.verified = False
+        self.offline = problem in NETWORK_DOWN
+        if problem is ArcaProblem.AUTH:
+            if self.logout_pending:
+                self.clear_session("Sesión sin acceso en ARCA.")
+            elif self.session is not None:
+                self.clear_session("Sesión vencida o revocada. Volvé a ingresar.")
 
     def scheduled_check(self):
         self.check()
@@ -244,7 +340,7 @@ class ArcaPanel(ttk.Frame):
 
     def stop(self, event):
         if event.widget is self:
-            for timer in (self.check_timer, self.poll_timer):
+            for timer in (self.check_timer, self.poll_timer, self.sales_timer):
                 if timer is not None:
                     self.after_cancel(timer)
 
@@ -256,6 +352,13 @@ class ArcaPanel(ttk.Frame):
             session_status = "Cierre pendiente de confirmar"
         elif session is not None:
             session_status = f"Operador {session.operator}"
+        elif self.offline and self.session is not None:
+            try:
+                self.sale_context()
+            except CartError:
+                session_status = "Sesión sin verificar"
+            else:
+                session_status = f"Operador {self.session.operator} · Efectivo sin conexión habilitado"
         elif self.session is not None:
             session_status = "Sesión sin verificar"
         else:
@@ -295,3 +398,7 @@ def _login_fields(operator, password):
     if not 1 <= len(operator) <= 80 or not operator.isprintable() or not 1 <= len(password) <= 1024:
         raise CredentialError("Revisá el usuario y la contraseña del operador.")
     return operator, password
+
+
+def _local_confirmation(value):
+    return datetime.fromisoformat(value).astimezone().strftime("%d/%m %H:%M:%S") if value else "—"

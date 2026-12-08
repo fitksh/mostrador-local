@@ -3,12 +3,13 @@
 import json
 import re
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from mostrador.arca import OfflineCash
 from mostrador.cart import CartError
 
 if TYPE_CHECKING:
@@ -80,6 +81,8 @@ class SaleContext:
     shift_id: UUID
     cash_register_id: UUID
     business_date: date
+    offline_cash: OfflineCash | None = field(default=None, compare=False)
+    offline: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,8 @@ class CheckoutStore:
             raise CartError(f"El cobro admite hasta {MAX_LINES} renglones por venta.")
 
     def start_attempt(self, order: "DraftOrder", context: SaleContext, method: str, amount: Decimal):
+        if context.offline:
+            raise CartError("Verificá la conexión con ARCA para registrar pagos electrónicos.")
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             current = self.drafts.for_checkout(db, order)
@@ -170,6 +175,8 @@ class CheckoutStore:
             """, (uuid4().hex, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}"))
 
     def resolve_attempt(self, order: "DraftOrder", context: SaleContext, attempt_id: str, reference: str | None):
+        if context.offline:
+            raise CartError("Verificá la conexión con ARCA para resolver pagos electrónicos.")
         if reference is not None:
             reference = reference.strip()
             if not 1 <= len(reference) <= 160 or not reference.isprintable():
@@ -218,6 +225,11 @@ class CheckoutStore:
             self._check_turn(attempts, context)
             if any(attempt.reference is None for attempt in attempts):
                 raise CartError("Hay un intento electrónico pendiente. Resolvelo antes de guardar la venta.")
+            occurred_at = datetime.now(timezone.utc)
+            grant = context.offline_cash
+            valid_grant = grant is not None and grant.valid_at(occurred_at)
+            if context.offline and (attempts or not catalog_revision or not valid_grant):
+                raise CartError("Sin conexión sólo podés guardar efectivo con autorización y catálogo de venta vigentes.")
             total = current.total
             balance = total - confirmed_electronic(attempts)
             due, change = cash_summary(balance, cash_received)
@@ -234,14 +246,17 @@ class CheckoutStore:
                                      change=f"{change:.2f}"))
             lines = [dict(asdict(line), reference_price=f"{line.reference_price:.2f}", amount=f"{line.amount:.2f}")
                      for line in current.lines]
-            snapshot = json.dumps(dict(currency="ARS", catalog_revision=catalog_revision, lines=lines,
-                                       payments=payments), ensure_ascii=False)
+            snapshot_data = dict(currency="ARS", catalog_revision=catalog_revision, lines=lines, payments=payments)
+            if not attempts and valid_grant:
+                snapshot_data["offline_authorization_id"] = str(grant.authorization_id)
+                snapshot_data["supports_sale_origin"] = grant.supports_sale_origin
+            snapshot = json.dumps(snapshot_data, ensure_ascii=False)
             db.execute("""
                 INSERT INTO local_sale (
                     operation_id, draft_revision, station_id, operator_id, shift_id, cash_register_id, business_date,
                     occurred_at, station_sale_seq, total, cash_received, change, snapshot
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (operation_id, current.revision, *origin, datetime.now(timezone.utc).isoformat(), sequence,
+            """, (operation_id, current.revision, *origin, occurred_at.isoformat(), sequence,
                   f"{total:.2f}", f"{cash_received:.2f}", f"{change:.2f}", snapshot))
             db.execute("INSERT INTO sale_outbox (operation_id) VALUES (?)", (operation_id,))
             db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))

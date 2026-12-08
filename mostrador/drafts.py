@@ -10,9 +10,10 @@ from uuid import uuid4
 
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
 from mostrador.checkout import create_checkout_schema
+from mostrador.sale_sync import migrate_outbox
 
 
-OPERATIONS_VERSION = 2
+OPERATIONS_VERSION = 3
 
 
 class DraftError(CartError):
@@ -43,6 +44,8 @@ class DraftStore:
                 self._create_draft_schema(db)
             if version < 2:
                 create_checkout_schema(db)
+            if version < 3:
+                migrate_outbox(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
