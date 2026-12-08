@@ -1,0 +1,248 @@
+"""Cobro local del puesto. La cola comparte la transacción de la venta."""
+
+import json
+import re
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
+
+from mostrador.cart import CartError
+
+if TYPE_CHECKING:
+    from mostrador.drafts import DraftOrder, DraftStore
+
+
+ELECTRONIC_METHODS = {
+    "transfer": "Transferencia",
+    "debit": "Débito",
+    "credit_card": "Crédito",
+    "mercado_pago": "Mercado Pago",
+}
+ZERO = Decimal("0.00")
+MONEY_LIMIT = Decimal("1e16")
+MAX_LINES = 200
+MAX_PAYMENTS = 20
+
+
+def create_checkout_schema(db):
+    db.execute("""
+        CREATE TABLE local_sale (
+            operation_id TEXT PRIMARY KEY NOT NULL,
+            draft_revision INTEGER NOT NULL,
+            station_id TEXT NOT NULL,
+            operator_id TEXT NOT NULL,
+            shift_id TEXT NOT NULL,
+            cash_register_id TEXT NOT NULL,
+            business_date TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            station_sale_seq INTEGER NOT NULL CHECK (station_sale_seq > 0),
+            total TEXT NOT NULL,
+            cash_received TEXT NOT NULL,
+            change TEXT NOT NULL,
+            snapshot TEXT NOT NULL,
+            UNIQUE (station_id, shift_id, station_sale_seq)
+        )
+    """)
+    for action in ("UPDATE", "DELETE"):
+        db.execute(f"""
+            CREATE TRIGGER immutable_sale_{action.lower()} BEFORE {action} ON local_sale
+            BEGIN SELECT RAISE(ABORT, 'La venta local es inmutable'); END
+        """)
+    db.execute("""
+        CREATE TABLE sale_outbox (
+            operation_id TEXT PRIMARY KEY NOT NULL REFERENCES local_sale(operation_id),
+            state TEXT NOT NULL DEFAULT 'pending'
+        )
+    """)
+    # The attempt survives conversion of its draft into a sale, including its reference.
+    db.execute("""
+        CREATE TABLE electronic_attempt (
+            id TEXT PRIMARY KEY NOT NULL,
+            order_id TEXT NOT NULL,
+            station_id TEXT NOT NULL,
+            shift_id TEXT NOT NULL,
+            method TEXT NOT NULL,
+            amount TEXT NOT NULL,
+            confirmation_reference TEXT,
+            UNIQUE (method, confirmation_reference)
+        )
+    """)
+    db.execute("CREATE INDEX electronic_attempt_order ON electronic_attempt(order_id)")
+
+
+@dataclass(frozen=True)
+class SaleContext:
+    station_id: UUID
+    operator_id: UUID
+    shift_id: UUID
+    cash_register_id: UUID
+    business_date: date
+
+
+@dataclass(frozen=True)
+class ElectronicAttempt:
+    id: str
+    station_id: str
+    shift_id: str
+    method: str
+    amount: Decimal
+    reference: str | None
+
+
+@dataclass(frozen=True)
+class SaleReceipt:
+    operation_id: str
+    total: Decimal
+    change: Decimal
+
+
+def read_amount(text: str) -> Decimal:
+    text = text.strip()
+    if not re.fullmatch(r"[0-9]{1,16}(?:[,.][0-9]{1,2})?", text):
+        raise CartError("Ingresá un importe sin separador de miles y con hasta dos decimales.")
+    return Decimal(text.replace(",", ".")).quantize(Decimal("0.01"))
+
+
+def confirmed_electronic(attempts: list[ElectronicAttempt]) -> Decimal:
+    return sum((attempt.amount for attempt in attempts if attempt.reference is not None), ZERO)
+
+
+def cash_summary(balance: Decimal, received: Decimal) -> tuple[Decimal, Decimal]:
+    if not received.is_finite() or not ZERO <= received < MONEY_LIMIT or received != received.quantize(Decimal("0.01")):
+        raise CartError("El importe recibido no es válido.")
+    if balance == ZERO and received:
+        raise CartError("El saldo ya está cubierto. Dejá en cero el efectivo recibido.")
+    return max(balance - received, ZERO), max(received - balance, ZERO)
+
+
+class CheckoutStore:
+    def __init__(self, drafts: "DraftStore"):
+        self.drafts = drafts
+
+    @staticmethod
+    def _attempts(db, order_id: str) -> list[ElectronicAttempt]:
+        rows = db.execute("""
+            SELECT id, station_id, shift_id, method, amount, confirmation_reference
+            FROM electronic_attempt WHERE order_id = ? ORDER BY rowid
+        """, (order_id,))
+        return [ElectronicAttempt(id_, station, shift, method, Decimal(amount), reference)
+                for id_, station, shift, method, amount, reference in rows]
+
+    def attempts(self, order_id: str) -> list[ElectronicAttempt]:
+        with closing(self.drafts.connect()) as db:
+            return self._attempts(db, order_id)
+
+    @staticmethod
+    def _check_turn(attempts, context):
+        if any((attempt.station_id, attempt.shift_id) != (str(context.station_id), str(context.shift_id))
+               for attempt in attempts):
+            raise CartError("El pago electrónico pertenece a otro turno o puesto. Revisalo antes de cobrar.")
+
+    @staticmethod
+    def _check_order(order):
+        if not ZERO < order.total < MONEY_LIMIT:
+            raise CartError("El pedido debe tener un total positivo de hasta 16 dígitos enteros.")
+        if len(order.lines) > MAX_LINES:
+            raise CartError(f"El cobro admite hasta {MAX_LINES} renglones por venta.")
+
+    def start_attempt(self, order: "DraftOrder", context: SaleContext, method: str, amount: Decimal):
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.drafts.for_checkout(db, order)
+            self._check_order(current)
+            attempts = self._attempts(db, order.id)
+            self._check_turn(attempts, context)
+            if any(attempt.reference is None for attempt in attempts):
+                raise CartError("Resolvé el intento electrónico pendiente antes de agregar otro.")
+            if method not in ELECTRONIC_METHODS:
+                raise CartError("Elegí un medio de pago electrónico.")
+            balance = current.total - confirmed_electronic(attempts)
+            if not amount.is_finite() or not ZERO < amount <= balance or amount != amount.quantize(Decimal("0.01")):
+                raise CartError("El importe electrónico debe ser positivo y no superar el saldo.")
+            if len(attempts) + 1 + (amount < balance) > MAX_PAYMENTS:
+                raise CartError(f"El cobro admite hasta {MAX_PAYMENTS} pagos por venta.")
+            db.execute("""
+                INSERT INTO electronic_attempt (id, order_id, station_id, shift_id, method, amount)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (uuid4().hex, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}"))
+
+    def resolve_attempt(self, order: "DraftOrder", context: SaleContext, attempt_id: str, reference: str | None):
+        if reference is not None:
+            reference = reference.strip()
+            if not 1 <= len(reference) <= 160 or not reference.isprintable():
+                raise CartError("Ingresá una referencia de confirmación de hasta 160 caracteres.")
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.drafts.for_checkout(db, order)
+            attempts = self._attempts(db, order.id)
+            self._check_turn(attempts, context)
+            pending = next((item for item in attempts if item.id == attempt_id and item.reference is None), None)
+            if pending is None:
+                raise CartError("El intento cambió. Volvé a abrir Cobrar.")
+            if reference is None:
+                db.execute("DELETE FROM electronic_attempt WHERE id = ?", (attempt_id,))
+            else:
+                if db.execute("""
+                    SELECT 1 FROM electronic_attempt WHERE method = ? AND confirmation_reference = ?
+                """, (pending.method, reference)).fetchone():
+                    raise CartError("Esa referencia ya está asociada a un pago de este medio.")
+                db.execute("UPDATE electronic_attempt SET confirmation_reference = ? WHERE id = ?",
+                           (reference, attempt_id))
+
+    def confirm(self, order: "DraftOrder", context: SaleContext, cash_received: Decimal,
+                catalog_revision: str | None, *, displayed_attempts: list[ElectronicAttempt]) -> SaleReceipt:
+        operation_id = str(UUID(order.id))
+        origin = (str(context.station_id), str(context.operator_id), str(context.shift_id),
+                  str(context.cash_register_id), context.business_date.isoformat())
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute("""
+                SELECT draft_revision, station_id, operator_id, shift_id, cash_register_id, business_date,
+                       cash_received, total, change
+                FROM local_sale WHERE operation_id = ?
+            """, (operation_id,)).fetchone()
+            if saved is not None:
+                revision, *saved_origin, received, total, change = saved
+                if (revision, tuple(saved_origin), Decimal(received)) != (order.revision, origin, cash_received):
+                    raise CartError("El pedido ya tiene una venta registrada con otros datos.")
+                return SaleReceipt(operation_id, Decimal(total), Decimal(change))
+
+            current = self.drafts.for_checkout(db, order)
+            self._check_order(current)
+            attempts = self._attempts(db, order.id)
+            if attempts != displayed_attempts:
+                raise CartError("Cambió el reparto de pagos. Volvé a abrir Cobrar para revisar los importes.")
+            self._check_turn(attempts, context)
+            if any(attempt.reference is None for attempt in attempts):
+                raise CartError("Hay un intento electrónico pendiente. Resolvelo antes de guardar la venta.")
+            total = current.total
+            balance = total - confirmed_electronic(attempts)
+            due, change = cash_summary(balance, cash_received)
+            if due:
+                raise CartError("El importe recibido no cubre el saldo del pedido.")
+
+            sequence, = db.execute("""
+                SELECT COALESCE(MAX(station_sale_seq), 0) + 1 FROM local_sale WHERE station_id = ? AND shift_id = ?
+            """, (origin[0], origin[2])).fetchone()
+            payments = [dict(method=item.method, amount=f"{item.amount:.2f}", status="confirmed",
+                             confirmation_reference=item.reference) for item in attempts]
+            if balance:
+                payments.append(dict(method="cash", amount=f"{balance:.2f}", tendered=f"{cash_received:.2f}",
+                                     change=f"{change:.2f}"))
+            lines = [dict(asdict(line), reference_price=f"{line.reference_price:.2f}", amount=f"{line.amount:.2f}")
+                     for line in current.lines]
+            snapshot = json.dumps(dict(currency="ARS", catalog_revision=catalog_revision, lines=lines,
+                                       payments=payments), ensure_ascii=False)
+            db.execute("""
+                INSERT INTO local_sale (
+                    operation_id, draft_revision, station_id, operator_id, shift_id, cash_register_id, business_date,
+                    occurred_at, station_sale_seq, total, cash_received, change, snapshot
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (operation_id, current.revision, *origin, datetime.now(timezone.utc).isoformat(), sequence,
+                  f"{total:.2f}", f"{cash_received:.2f}", f"{change:.2f}", snapshot))
+            db.execute("INSERT INTO sale_outbox (operation_id) VALUES (?)", (operation_id,))
+            db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))
+        return SaleReceipt(operation_id, total, change)

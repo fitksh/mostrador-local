@@ -7,6 +7,8 @@ from tkinter import messagebox, simpledialog, ttk
 
 from mostrador.cart import MAX_UNITS, CartError, money, product_line
 from mostrador.catalog import SALE_UNITS, Catalog, format_price
+from mostrador.checkout import CheckoutStore
+from mostrador.checkout_dialog import CheckoutDialog
 from mostrador.drafts import DraftCart
 from mostrador.scale import ScaleError
 from mostrador.scale_panel import ScalePanel, weight_text
@@ -93,7 +95,7 @@ class PausedOrdersDialog(simpledialog.Dialog):
 
 
 class CartWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart):
+    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, get_sale_context):
         super().__init__(parent)
         self.withdraw()
         self.title("Carrito · Mostral")
@@ -103,6 +105,8 @@ class CartWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.withdraw)
         self.catalog = catalog
         self.cart = cart
+        self.checkout = CheckoutStore(cart.store)
+        self.get_sale_context = get_sale_context
         self.query = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         self.status = tk.StringVar(self)
@@ -182,6 +186,8 @@ class CartWindow(tk.Toplevel):
         orders = ttk.Frame(body)
         orders.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         ttk.Label(orders, textvariable=self.order_label).pack(side="left")
+        self.checkout_button = ttk.Button(orders, text="Cobrar · F4", command=self.open_checkout)
+        self.checkout_button.pack(side="right", padx=(6, 0))
         self.cancel_order_button = ttk.Button(orders, text="Cancelar pedido…", command=self.cancel_active)
         self.cancel_order_button.pack(side="right")
         self.paused_button = ttk.Button(orders, text="Pedidos pausados…", command=self.show_paused)
@@ -194,6 +200,7 @@ class CartWindow(tk.Toplevel):
         self.bind("<Control-f>", self.focus_search)
         self.bind("<Control-z>", self.undo)
         self.bind("<F3>", self.focus_open)
+        self.bind("<F4>", self.open_checkout)
         for slot in FAVORITE_KEYS:
             self.bind(f"<F{slot}>", lambda _event, key=slot: self.add_favorite(key))
         self.query.trace_add("write", self.search_changed)
@@ -241,6 +248,23 @@ class CartWindow(tk.Toplevel):
         self.refresh_lines()
         self.status.set(message)
         self.focus_search()
+
+    def open_checkout(self, _event=None):
+        if not self.cart.lines:
+            return "break"
+        try:
+            context = self.get_sale_context()
+            revision = self.catalog.revision()
+            dialog = CheckoutDialog(self, self.cart.order, self.checkout, context, self.get_sale_context,
+                                    revision.revision if revision is not None else None)
+            if dialog.result is not None:
+                receipt = dialog.result
+                self.cart.sale_completed()
+                self.order_changed(f"Venta #{receipt.operation_id[:8].upper()} guardada. "
+                                   f"Vuelto {money(receipt.change)}. Pendiente de envío.")
+        except (CartError, sqlite3.Error) as error:
+            self.show_cart_error(error)
+        return "break"
 
     def pause(self):
         order = self.cart.order
@@ -529,6 +553,7 @@ class CartWindow(tk.Toplevel):
         self.total.set(f"Total {money(self.cart.total)}")
         order = self.cart.order
         self.order_label.set(f"Pedido {order_number(order)}" if order is not None else "Nuevo pedido")
+        self.checkout_button.state(["!disabled"] if self.cart.lines else ["disabled"])
         self.pause_button.state(["!disabled"] if self.cart.lines else ["disabled"])
         self.cancel_order_button.state(["!disabled"] if order is not None else ["disabled"])
         self.update_line_buttons()

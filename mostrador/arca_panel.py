@@ -7,6 +7,8 @@ from threading import Thread
 from tkinter import messagebox, ttk
 
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
+from mostrador.cart import CartError
+from mostrador.checkout import SaleContext
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados_panel import FiadosWindow
@@ -61,6 +63,18 @@ class ArcaPanel(ttk.Frame):
         session = self.online_session
         shift = session.info.active_cash_shift if session else None
         return shift if shift and shift.shift_id == self.selected_shift_id else None
+
+    def sale_context(self):
+        session = self.online_session
+        if session is None or self.logout_pending:
+            raise CartError("Ingresá un operador con sesión ARCA verificada para cobrar.")
+        info = session.info
+        if "sell" not in info.permissions:
+            raise CartError("El operador no tiene permiso para vender.")
+        shift = self.selected_shift
+        if shift is None or info.cash_register_id is None:
+            raise CartError("Elegí Usar turno vigente en Sesión ARCA antes de cobrar.")
+        return SaleContext(info.station_id, info.operator_id, shift.shift_id, info.cash_register_id, shift.business_date)
 
     def open_controls(self):
         if self.dialog is not None and self.dialog.winfo_exists():

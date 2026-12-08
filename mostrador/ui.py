@@ -531,7 +531,7 @@ class CounterWindow:
                 messagebox.showerror("Carrito", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",
                                      parent=self.root)
                 return "break"
-            self.cart_window = CartWindow(self.root, self.catalog, cart)
+            self.cart_window = CartWindow(self.root, self.catalog, cart, self.arca.sale_context)
         self.cart_window.show()
         return "break"
 

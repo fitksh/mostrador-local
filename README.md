@@ -63,6 +63,14 @@ Mostral guarda cada cambio de renglones al momento y recupera el pedido en curso
 
 Los pedidos del puesto se guardan en `datos\operativa.sqlite3`, junto a `datos\catalogo.sqlite3` dentro del perfil de Windows de Mostral. **Guardar respaldo** y **Restaurar catálogo** operan sobre el catálogo. Para copiar la base de pedidos, cerrá Mostral y respaldá también `operativa.sqlite3`.
 
+### Cobrar y guardar una venta local
+
+Con un operador habilitado para vender y **Usar turno vigente** seleccionado en **Sesión ARCA**, abrí **Cobrar · F4** desde el carrito. Para efectivo, escribí lo que te entregaron. Mostral muestra el saldo y el vuelto y habilita **Guardar venta** cuando el total está cubierto.
+
+Para transferencia, débito, crédito o Mercado Pago, elegí el medio, ingresá el importe y pulsá **Registrar intento**. Comprobá la acreditación en el medio de pago y copiá la referencia completa para confirmarla en el puesto. Podés combinar pagos electrónicos acreditados y efectivo. Si comprobaste que el pago no se acreditó, usá **Descartar intento**. Un intento pendiente se conserva al reabrir Mostral y bloquea el guardado de la venta hasta su resolución. Podés pausar el pedido y volver al cobro en el mismo turno. Mientras el pedido conserve pagos electrónicos, sus renglones y su cancelación quedan protegidos.
+
+**Guardar venta** registra el importe, el detalle de renglones, el reparto, el turno y el envío pendiente en `operativa.sqlite3`. El pedido original se retira en esa misma transacción y su número se conserva en la venta. La acreditación electrónica se registra a partir de la comprobación del operador. El envío a ARCA y el cobro con la LAN caída corresponden a [MOST-20](https://lific.dulceysalado.ar/MOST/issues/MOST-20).
+
 ### Vender por peso con Aura
 
 En el perfil del puesto, guardá `balanza.json` junto a `catalogo.sqlite3`, en `%LOCALAPPDATA%\Mostral\datos` o en el perfil anterior que indica esta guía. Escribí `{"puerto":"COM5"}` con el puerto de ese puesto y reiniciá Mostral. En la Aura seleccioná **P_PESO** por RS-232 con la pantalla normal. Hacé la tara en la balanza. Mostral consulta el peso neto a 9600 baudios, 8N2, con el comando de lectura `P`. [KRETZ-DOC-2](https://lific.dulceysalado.ar/KRETZ/pages/5)

@@ -9,7 +9,7 @@ from pathlib import Path
 from mostrador.branding import LEGACY_NAME, OPERATIONS_FILENAME, profile_directory
 from mostrador.cart import product_line
 from mostrador.catalog import DATABASE_VERSION, Catalog, make_snapshot
-from mostrador.drafts import DraftCart, DraftError, DraftStore
+from mostrador.drafts import OPERATIONS_VERSION, DraftCart, DraftError, DraftStore
 from test_catalog import sales_product
 
 
@@ -87,7 +87,7 @@ class DraftTest(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], DATABASE_VERSION)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         with closing(cart.store.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (OPERATIONS_VERSION,))
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         catalog.path.unlink()
@@ -176,8 +176,8 @@ class DraftTest(unittest.TestCase):
 
     def test_future_schema_is_not_modified(self):
         with closing(self.store.connect()) as db, db:
-            db.execute("PRAGMA user_version = 2")
+            db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION + 1}")
         with self.assertRaisesRegex(DraftError, "versión más nueva"):
             DraftStore(self.path)
         with closing(self.store.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (OPERATIONS_VERSION + 1,))

@@ -9,6 +9,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
+from mostrador.checkout import create_checkout_schema
+
+
+OPERATIONS_VERSION = 2
 
 
 class DraftError(CartError):
@@ -33,40 +37,45 @@ class DraftStore:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             version, = db.execute("PRAGMA user_version").fetchone()
-            if version == 1:
-                return
-            if version != 0:
+            if version > OPERATIONS_VERSION:
                 raise DraftError("Esta base operativa requiere una versión más nueva de Mostral.")
-            db.execute("""
-                CREATE TABLE draft_order (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN ('active', 'paused')),
-                    revision INTEGER NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
-            db.execute("CREATE UNIQUE INDEX one_active_draft ON draft_order(state) WHERE state = 'active'")
-            db.execute("""
-                CREATE TABLE draft_line (
-                    order_id TEXT NOT NULL REFERENCES draft_order(id) ON DELETE CASCADE,
-                    position INTEGER NOT NULL,
-                    product_id INTEGER,
-                    product_name TEXT,
-                    presentation TEXT,
-                    internal_code TEXT,
-                    catalog_revision TEXT,
-                    sale_mode TEXT,
-                    category_id INTEGER NOT NULL,
-                    category_name TEXT NOT NULL,
-                    description TEXT NOT NULL,
-                    reference_price TEXT NOT NULL,
-                    price_base TEXT,
-                    quantity INTEGER NOT NULL CHECK (quantity > 0),
-                    net_grams INTEGER CHECK (net_grams > 0),
-                    PRIMARY KEY (order_id, position)
-                )
-            """)
-            db.execute("PRAGMA user_version = 1")
+            if version == 0:
+                self._create_draft_schema(db)
+            if version < 2:
+                create_checkout_schema(db)
+                db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
+
+    @staticmethod
+    def _create_draft_schema(db):
+        db.execute("""
+            CREATE TABLE draft_order (
+                id TEXT PRIMARY KEY NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('active', 'paused')),
+                revision INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE UNIQUE INDEX one_active_draft ON draft_order(state) WHERE state = 'active'")
+        db.execute("""
+            CREATE TABLE draft_line (
+                order_id TEXT NOT NULL REFERENCES draft_order(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                product_id INTEGER,
+                product_name TEXT,
+                presentation TEXT,
+                internal_code TEXT,
+                catalog_revision TEXT,
+                sale_mode TEXT,
+                category_id INTEGER NOT NULL,
+                category_name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                reference_price TEXT NOT NULL,
+                price_base TEXT,
+                quantity INTEGER NOT NULL CHECK (quantity > 0),
+                net_grams INTEGER CHECK (net_grams > 0),
+                PRIMARY KEY (order_id, position)
+            )
+        """)
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -117,6 +126,16 @@ class DraftStore:
         """, (order.id, order.revision)).fetchone() is None:
             raise DraftError("El pedido pausado cambió. Volvé a abrir la lista.")
 
+    def for_checkout(self, db, order: DraftOrder) -> DraftOrder:
+        self._check_active(db, order)
+        header = db.execute("SELECT id, revision, updated_at FROM draft_order WHERE id = ?", (order.id,)).fetchone()
+        return self._read_order(db, header)
+
+    @staticmethod
+    def _check_editable(db, order: DraftOrder):
+        if db.execute("SELECT 1 FROM electronic_attempt WHERE order_id = ?", (order.id,)).fetchone():
+            raise DraftError("El pedido tiene un pago electrónico registrado. Revisalo en Cobrar.")
+
     @staticmethod
     def _transition(db, order: DraftOrder, state: str) -> DraftOrder:
         updated = replace(order, revision=order.revision + 1, updated_at=datetime.now(timezone.utc).isoformat())
@@ -143,6 +162,7 @@ class DraftStore:
                 db.execute("INSERT INTO draft_order VALUES (?, 'active', ?, ?)",
                            (order.id, order.revision, order.updated_at))
             else:
+                self._check_editable(db, order)
                 order = self._transition(db, replace(order, lines=lines), "active")
                 db.execute("DELETE FROM draft_line WHERE order_id = ?", (order.id,))
             db.executemany("""
@@ -180,6 +200,7 @@ class DraftStore:
                 self._check_paused(db, order)
             else:
                 self._check_active(db, order)
+            self._check_editable(db, order)
             db.execute("DELETE FROM draft_order WHERE id = ?", (order.id,))
 
 
@@ -219,3 +240,6 @@ class DraftCart(Cart):
         if self.order is not None:
             self.store.cancel(self.order)
             self._load(None)
+
+    def sale_completed(self):
+        self._load(None)
