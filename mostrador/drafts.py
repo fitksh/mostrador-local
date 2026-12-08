@@ -13,10 +13,11 @@ from mostrador.cash import create_cash_schema
 from mostrador.checkout import create_checkout_schema
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.sale_billing import create_billing_schema
+from mostrador.sale_history import create_correction_schema
 from mostrador.sale_sync import migrate_outbox
 
 
-OPERATIONS_VERSION = 6
+OPERATIONS_VERSION = 7
 
 
 class DraftError(CartError):
@@ -55,6 +56,8 @@ class DraftStore:
                 create_cash_schema(db)
             if version < 6:
                 create_billing_schema(db)
+            if version < 7:
+                create_correction_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

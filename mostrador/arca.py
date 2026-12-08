@@ -42,11 +42,12 @@ class ArcaProblem(Enum):
 
 
 class ArcaError(ValueError):
-    def __init__(self, problem: ArcaProblem, *, status=None, code=None):
+    def __init__(self, problem: ArcaProblem, *, status=None, code=None, detail=None):
         super().__init__(problem.value)
         self.problem = problem
         self.status = status
         self.code = code
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -263,14 +264,19 @@ class ArcaClient:
                 401: ArcaProblem.AUTH, 403: ArcaProblem.FORBIDDEN, 404: ArcaProblem.ROUTE,
             }.get(response.status, ArcaProblem.SERVICE if response.status >= 500 else ArcaProblem.RESPONSE)
             code = None
+            detail = None
             if error_details:
                 try:
-                    value = ArcaClient._read_json(response).get("code")
+                    record = ArcaClient._read_json(response)
+                    value = record.get("code")
                     if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,64}", value):
                         code = value
+                    message = record.get("message")
+                    if isinstance(message, str):
+                        detail = " ".join(message[:500].split())
                 except ArcaError:
                     pass
-            raise ArcaError(problem, status=response.status, code=code)
+            raise ArcaError(problem, status=response.status, code=code, detail=detail)
         if response.status == 204:
             return None
         if pdf:

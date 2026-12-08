@@ -18,6 +18,7 @@ from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados import READ_CREDIT, FiadosClient
 from mostrador.fiados_panel import FiadosWindow
 from mostrador.sale_billing_panel import BillingWindow
+from mostrador.sale_history_panel import HistoryWindow
 from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
 
 CHECK_INTERVAL_MS = 30_000
@@ -45,6 +46,7 @@ class ArcaPanel(ttk.Frame):
         self.fiados = None
         self.cash_window = None
         self.billing_window = None
+        self.history_window = None
         self.editing = False
 
         self.summary = tk.StringVar(self)
@@ -61,6 +63,7 @@ class ArcaPanel(ttk.Frame):
         ttk.Label(sales_bar, textvariable=self.sales_status, wraplength=450).pack(side="left")
         ttk.Button(sales_bar, text="Envío de ventas…", command=self.open_sales).pack(side="right")
         ttk.Button(sales_bar, text="Pagos y facturas…", command=self.open_billing).pack(side="right", padx=(0, 6))
+        ttk.Button(sales_bar, text="Historial…", command=self.open_history).pack(side="right", padx=(0, 6))
         self.bind("<Destroy>", self.stop)
 
         try:
@@ -276,6 +279,11 @@ class ArcaPanel(ttk.Frame):
             self.billing_window = BillingWindow(self)
         self.billing_window.show()
 
+    def open_history(self):
+        if self.history_window is None:
+            self.history_window = HistoryWindow(self)
+        self.history_window.show()
+
     def refresh_fiados(self, account):
         if account and self.fiados and self.fiados.customer_id == account.customer_id:
             self.fiados.refresh()
@@ -476,6 +484,8 @@ class ArcaPanel(ttk.Frame):
             self.cash_window.render()
         if self.billing_window is not None and self.billing_window.state() != "withdrawn":
             self.billing_window.render()
+        if self.history_window is not None and self.history_window.state() != "withdrawn":
+            self.history_window.render()
         if self.dialog is not None and self.dialog.winfo_exists():
             ready = self.job is None
             for button, enabled in zip(self.buttons, (

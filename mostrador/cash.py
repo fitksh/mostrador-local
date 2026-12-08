@@ -105,8 +105,13 @@ class CashStore:
             FROM credit_operation WHERE received_at IS NULL AND json_extract(command, '$.station_id') = ?
                   AND json_extract(command, '$.shift_id') = ?
         """, scope).fetchone()
+        corrections, = db.execute("""
+            SELECT COUNT(*) FROM sale_correction_pending
+            WHERE station_id = ? AND json_extract(command, '$.shift_id') = ? AND rejection IS NULL
+        """, scope).fetchone()
         pause = db.execute("SELECT close_id FROM cash_pause WHERE station_id = ? AND shift_id = ?", scope).fetchone()
-        return CashProgress(max(last_seq, credit_seq), sales + credits, pause is not None, pause[0] if pause else None)
+        return CashProgress(max(last_seq, credit_seq), sales + credits + corrections, pause is not None,
+                            pause[0] if pause else None)
 
     def freeze(self, station_id, shift_id):
         scope = (str(station_id), str(shift_id))
