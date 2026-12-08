@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from mostrador.arca import OfflineCash
 from mostrador.cart import CartError
+from mostrador.cash import require_unpaused
 
 if TYPE_CHECKING:
     from mostrador.drafts import DraftOrder, DraftStore
@@ -176,6 +177,7 @@ class CheckoutStore:
             raise CartError("Verificá la conexión con ARCA para registrar pagos electrónicos.")
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            require_unpaused(db, context.station_id, context.shift_id)
             self._check_not_submitted(db, order.id)
             current = self.drafts.for_checkout(db, order)
             self._check_order(current)
@@ -242,6 +244,7 @@ class CheckoutStore:
                     raise CartError("El pedido ya tiene una venta registrada con otros datos.")
                 return SaleReceipt(operation_id, Decimal(total), Decimal(change))
 
+            require_unpaused(db, context.station_id, context.shift_id)
             self._check_not_submitted(db, order.id)
             current = self.drafts.for_checkout(db, order)
             self._check_order(current)

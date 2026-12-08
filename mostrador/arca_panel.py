@@ -9,6 +9,8 @@ from tkinter import messagebox, ttk
 
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.cart import CartError
+from mostrador.cash import CashStore
+from mostrador.cash_panel import CashWindow
 from mostrador.checkout import SaleContext
 from mostrador.credit_checkout import SELL_ON_ACCOUNT, CreditCheckout, CreditResult
 from mostrador.credentials import CredentialError
@@ -40,6 +42,7 @@ class ArcaPanel(ttk.Frame):
         self.sales_timer = None
         self.dialog = None
         self.fiados = None
+        self.cash_window = None
         self.editing = False
 
         self.summary = tk.StringVar(self)
@@ -49,6 +52,7 @@ class ArcaPanel(ttk.Frame):
         session_bar.pack(fill="x")
         ttk.Label(session_bar, textvariable=self.summary, wraplength=450).pack(side="left")
         ttk.Button(session_bar, text="Sesión ARCA…", command=self.open_controls).pack(side="right")
+        ttk.Button(session_bar, text="Caja…", command=self.open_cash).pack(side="right", padx=(0, 6))
         ttk.Button(session_bar, text="Fiados…", command=self.open_fiados).pack(side="right", padx=(0, 6))
         sales_bar = ttk.Frame(self)
         sales_bar.pack(fill="x")
@@ -83,6 +87,10 @@ class ArcaPanel(ttk.Frame):
     @property
     def credit_checkout(self):
         return CreditCheckout(self.outbox.drafts) if self.outbox is not None else None
+
+    @property
+    def cash_store(self):
+        return CashStore(self.outbox.drafts) if self.outbox is not None else None
 
     def run_credit(self, permission, *, pending=None, account=None, stage=None, accept, reject):
         session, client = self.online_session, self.client
@@ -146,6 +154,11 @@ class ArcaPanel(ttk.Frame):
         shift = info.active_cash_shift
         if shift is None or shift.shift_id != self.selected_shift_id or info.cash_register_id is None:
             raise CartError("Elegí Usar turno vigente en Sesión ARCA antes de cobrar.")
+        if self.cash_store is not None:
+            try:
+                self.cash_store.check_unpaused(info.station_id, shift.shift_id)
+            except sqlite3.Error:
+                raise CartError("No se pudo verificar el estado local del turno. Revisá Caja.") from None
         grant = info.offline_cash
         if not self.verified and (not self.offline or grant is None or not grant.valid_at(now)):
             raise CartError("Verificá ARCA. La autorización para cobrar efectivo sin conexión no está vigente.")
@@ -205,7 +218,7 @@ class ArcaPanel(ttk.Frame):
     def scheduled_sales(self):
         self.refresh_sales_status()
         session, client = self.online_session, self.client
-        if (self.job is None and self.outbox is not None and client is not None
+        if (self.job is None and not self.editing and self.outbox is not None and client is not None
                 and session is not None and "sell" in session.info.permissions):
             try:
                 due = self.outbox.has_due(session.info)
@@ -249,6 +262,11 @@ class ArcaPanel(ttk.Frame):
         if self.fiados is None:
             self.fiados = FiadosWindow(self)
         self.fiados.show()
+
+    def open_cash(self):
+        if self.cash_window is None:
+            self.cash_window = CashWindow(self)
+        self.cash_window.show()
 
     def refresh_fiados(self, account):
         if account and self.fiados and self.fiados.customer_id == account.customer_id:
@@ -438,12 +456,16 @@ class ArcaPanel(ttk.Frame):
         detail = f"Puesto: {station.label}\nServidor: {station.origin}\n" if station else ""
         if session:
             detail += f"Puesto verificado: {session.info.station_id}\n"
+            if session.info.cash_register_id:
+                detail += f"Cajón: {session.info.cash_register_id}\n"
             detail += f"Vencimiento de sesión: {session.info.expires_at.astimezone():%d/%m/%Y %H:%M}\n"
         if shift:
             detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone():%d/%m/%Y %H:%M}\n"
         self.detail.set(detail + self.summary.get())
         if self.fiados is not None:
             self.fiados.render()
+        if self.cash_window is not None and self.cash_window.state() != "withdrawn":
+            self.cash_window.render()
         if self.dialog is not None and self.dialog.winfo_exists():
             ready = self.job is None
             for button, enabled in zip(self.buttons, (

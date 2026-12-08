@@ -45,8 +45,8 @@ class SalesSyncTests(unittest.TestCase):
             DraftStore._create_draft_schema(db)
             create_checkout_schema(db)
             db.execute("PRAGMA user_version = 2")
-        # Reproduce a sale saved before the online credit lock existed.
-        with patch.object(CheckoutStore, "_check_not_submitted"):
+        # Reproduce a sale saved before the credit and cash close checks existed.
+        with patch.object(CheckoutStore, "_check_not_submitted"), patch("mostrador.checkout.require_unpaused"):
             sale = self.saved(drafts)
         drafts = DraftStore(self.path)
         outbox = SaleOutbox(drafts, clock=lambda: self.now)

@@ -16,6 +16,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from mostrador.cart import CartError
+from mostrador.cash import CashStore
 from mostrador.checkout import CheckoutStore, SaleContext
 from mostrador.drafts import OPERATIONS_VERSION, DraftCart, DraftStore
 
@@ -144,13 +145,32 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual([payment["method"] for payment in snapshot["payments"]],
                          ["debit", "credit_card", "mercado_pago"])
 
+    def test_cash_pause_survives_restart_and_blocks_an_existing_checkout(self):
+        order = self.add_order()
+        self.store.start_attempt(order, CONTEXT, "debit", Decimal("100"))
+        cash = CashStore(self.drafts)
+        with self.assertRaisesRegex(CartError, "cobros electrónicos"):
+            cash.freeze(CONTEXT.station_id, CONTEXT.shift_id)
+        attempt, = self.store.attempts(order.id)
+        self.store.resolve_attempt(order, CONTEXT, attempt.id, None)
+        cash.freeze(CONTEXT.station_id, CONTEXT.shift_id)
+
+        reopened = CheckoutStore(DraftStore(self.path))
+        with self.assertRaisesRegex(CartError, "pausado"):
+            reopened.confirm(order, CONTEXT, Decimal("40000"), "catalogo-prueba", displayed_attempts=[])
+        with self.assertRaisesRegex(CartError, "pausado"):
+            reopened.start_attempt(order, CONTEXT, "debit", Decimal("100"))
+        self.assertEqual(self.rows(), ([], []))
+        self.assertEqual(self.confirm(order, context=replace(CONTEXT, shift_id=CONTEXT.station_id)).change, 5200)
+
     def test_migrates_v1_with_active_and_paused_drafts(self):
         self.add_order("11")
         self.cart.pause()
         paused = self.drafts.paused()
         active = self.add_order("22")
         with closing(self.drafts.connect()) as db, db:
-            for table in ("credit_operation", "sale_outbox", "local_sale", "electronic_attempt"):
+            for table in ("cash_pause", "cash_operation", "credit_operation", "sale_outbox", "local_sale",
+                          "electronic_attempt"):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version = 1")
         migrated = DraftStore(self.path)

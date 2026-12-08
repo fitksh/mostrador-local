@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError
+from mostrador.cash import require_unpaused
 from mostrador.checkout import ELECTRONIC_METHODS, SaleReceipt, ZERO, save_sale, whole_pesos
 from mostrador.fiados import CUSTOMERS, Account, FiadosClient
 from mostrador.sale_sync import NETWORK_DOWN, OPERATIONS_PATH, SALES_PATH, _receipt_time, _wire_sale, reconciled_sale
@@ -118,6 +119,7 @@ class CreditCheckout:
                        amount=f"{amount:.2f}", payments=payments)
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            require_unpaused(db, session.info.station_id, shift_id)
             if db.execute("""
                 SELECT 1 FROM credit_operation WHERE kind = 'credit_payment' AND received_at IS NULL
             """).fetchone():

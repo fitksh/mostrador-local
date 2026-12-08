@@ -9,12 +9,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
+from mostrador.cash import create_cash_schema
 from mostrador.checkout import create_checkout_schema
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.sale_sync import migrate_outbox
 
 
-OPERATIONS_VERSION = 4
+OPERATIONS_VERSION = 5
 
 
 class DraftError(CartError):
@@ -49,6 +50,8 @@ class DraftStore:
                 migrate_outbox(db)
             if version < 4:
                 create_credit_schema(db)
+            if version < 5:
+                create_cash_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

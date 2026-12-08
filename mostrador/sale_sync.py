@@ -87,26 +87,27 @@ class SaleOutbox:
         self.clock = clock
 
     @staticmethod
-    def _due(db, info, now, fields):
+    def _due(db, info, now, fields, shift_id):
         return db.execute(f"""
             SELECT {fields}
             FROM local_sale s JOIN sale_outbox q USING (operation_id)
             WHERE s.station_id = ? AND s.operator_id = ? AND q.state = 'pending' AND q.retry_at <= ?
+                AND (? IS NULL OR s.shift_id = ?)
             ORDER BY q.retry_at, s.occurred_at, s.station_sale_seq LIMIT 1
-        """, (str(info.station_id), str(info.operator_id), now)).fetchone()
+        """, (str(info.station_id), str(info.operator_id), now, shift_id, shift_id)).fetchone()
 
-    def has_due(self, info):
+    def has_due(self, info, *, shift_id=None):
         with closing(self.drafts.connect()) as db:
-            return self._due(db, info, self.clock(), "1") is not None
+            return self._due(db, info, self.clock(), "1", shift_id) is not None
 
-    def claim(self, info):
+    def claim(self, info, *, shift_id=None):
         now = self.clock()
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self._due(db, info, now, """
                 s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
                 s.station_sale_seq, s.total, s.snapshot, q.attempts, q.command
-            """)
+            """, shift_id)
             if row is None:
                 return None
             operation_id, attempts, serialized = row[0], row[-2] + 1, row[-1]
@@ -197,10 +198,10 @@ def reconciled_sale(transport, command, receipt, options):
     return received_at
 
 
-def sync_next(outbox, transport, session):
+def sync_next(outbox, transport, session, *, shift_id=None):
     if "sell" not in session.info.permissions:
         return None
-    delivery = outbox.claim(session.info)
+    delivery = outbox.claim(session.info, shift_id=shift_id)
     if delivery is None:
         return None
     try:
