@@ -1,0 +1,33 @@
+# Circuito de Mostral POS en TechPaez
+
+El ensayo abre el punto de entrada de Mostral con dos perfiles Windows separados, Cristi y Kirchner. Cada perfil importa su propia caché de catálogo y usa su propia base SQLite operativa. El puerto serie queda bloqueado y Cristi usa el simulador de Aura. Chrome abre un perfil temporal con emulación móvil de 390 × 844. Mercado Pago y el servicio fiscal usan los simuladores de ARCA.
+
+## Entorno
+
+Se requieren Python 3.14 con Tk y las dependencias de `requirements.txt`, Docker Compose, Node.js con WebSocket y Chrome. Las imágenes locales usadas son `arca-dys-arca61-full-test:latest`, `dysmostqa-web:latest`, `postgres:17.8-alpine` y `postgres:16-alpine`.
+
+ARCA escucha en `127.0.0.1:18826` y Dulce y Salado en `127.0.0.1:18827`. Verificá que esos puertos y la subred de prueba `10.231.226.0/24` estén libres. PostgreSQL se abre sólo dentro de la red de Compose. Los proxies de los puestos usan TLS y puertos efímeros de loopback. Los cortes se aplican a cada proxy de puesto, con el otro puesto todavía conectado a ARCA.
+
+Usá copias desechables de ARCA-61 `0c79c3be129b2d6db28cf4fd7f9579725033e7c5` y DYS-35 `b552a43dd343f026c146c12e6e8c1da9c79c7f2c`. Para prepararlas desde la raíz de Mostral, ajustá las dos rutas de repositorio.
+
+```powershell
+$arca = 'C:/Users/LaMaquina/Documents/GitHub/arca_dys'
+$dys = 'C:/Users/LaMaquina/Documents/GitHub/Dulce-Salado'
+$arcaArchive = Join-Path $PWD '.local/arca-0c79c3b.tar'
+$dysArchive = Join-Path $PWD '.local/dys-b552a43.tar'
+git -C $arca archive --format=tar --output=$arcaArchive 0c79c3be129b2d6db28cf4fd7f9579725033e7c5 app contracts migrations
+git -C $dys archive --format=tar --output=$dysArchive b552a43dd343f026c146c12e6e8c1da9c79c7f2c
+New-Item -ItemType Directory .local/arca-most25-source, .local/dys-most25-source
+tar -xf $arcaArchive -C .local/arca-most25-source
+tar -xf $dysArchive -C .local/dys-most25-source
+```
+
+## Repetición y limpieza
+
+```powershell
+& tests/techpaez_pos/run.ps1 -Python python -Runs 2
+```
+
+El lanzador crea cada vez el proyecto Compose `mostral-pos26-qa` con bases en memoria y fuentes montadas en modo de sólo lectura. Comprueba que ARCA esté en entorno `test` e integraciones `mock`. Las semánticas de pago y comprobante se prueban con los servicios de esa instancia. Al finalizar o fallar retira sólo el proyecto Compose del ensayo. Python elimina los perfiles temporales. Los registros quedan en `.local/most-26/corrida-1.log` y `.local/most-26/corrida-2.log` con los identificadores ficticios de conciliación.
+
+El recorrido comprueba el peso de 300 g, lector de código, venta libre, pedido pausado, reparto, Fiados, abonos, recuperación de respuestas perdidas, PDF, devolución, arqueo y turno nuevo. Los dos cobros concurrentes se dirigen al mismo saldo desde dos sesiones de puesto autenticadas. Las ventanas de Mostral verifican la compra fiada, el abono posterior y la recuperación. El visor confirma el saldo web en el tamaño móvil indicado.

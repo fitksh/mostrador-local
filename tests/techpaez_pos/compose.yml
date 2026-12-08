@@ -1,0 +1,75 @@
+services:
+  arca-db:
+    image: postgres:17.8-alpine
+    environment:
+      POSTGRES_DB: arca_most26
+      POSTGRES_USER: arca_qa
+      POSTGRES_PASSWORD: ficticio-arca26
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U arca_qa -d arca_most26]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [fixture]
+  arca:
+    image: arca-dys-arca61-full-test:latest
+    command: [sh, -c, "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+    environment:
+      ENV: test
+      INTEGRATIONS_MODE: mock
+      ALLOW_LIVE_OPERATIONS: "false"
+      DATABASE_URL: postgresql://arca_qa:ficticio-arca26@arca-db:5432/arca_most26
+      MOSTRAL_POS_HOSTS: 127.0.0.1
+      MOSTRAL_POS_CLIENT_NETWORKS: 10.231.226.0/24,192.168.65.0/24,127.0.0.0/8
+    volumes:
+      - "${MOST26_ARCA_SOURCE}/app:/app/app:ro"
+      - "${MOST26_ARCA_SOURCE}/contracts:/app/contracts:ro"
+      - "${MOST26_ARCA_SOURCE}/migrations:/app/migrations:ro"
+    ports: ["127.0.0.1:18826:8000"]
+    depends_on:
+      arca-db:
+        condition: service_healthy
+    networks: [fixture]
+  dys-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: dys_most26
+      POSTGRES_USER: dys_qa
+      POSTGRES_PASSWORD: ficticio-dys26
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U dys_qa -d dys_most26]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [fixture]
+  dys:
+    image: dysmostqa-web:latest
+    command: [sh, -c, "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"]
+    environment:
+      DJANGO_SECRET_KEY: comercio-ficticio-most26
+      DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost,dys-mostrador-internal
+      DJANGO_TRUST_PROXY_HTTPS: "1"
+      PUBLIC_BASE_URL: http://127.0.0.1:18827
+      ORDER_ALLOW_LOCAL_URLS: "1"
+      DYS_MOSTRADOR_TOKEN_FILE: /tmp/most26-read.sha256
+      POSTGRES_DB: dys_most26
+      POSTGRES_USER: dys_qa
+      POSTGRES_PASSWORD: ficticio-dys26
+      POSTGRES_HOST: dys-db
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - "${MOST26_DYS_SOURCE}:/app:ro"
+    ports: ["127.0.0.1:18827:8000"]
+    depends_on:
+      dys-db:
+        condition: service_healthy
+    networks: [fixture]
+networks:
+  fixture:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 10.231.226.0/24
