@@ -47,6 +47,7 @@ class ArcaPanel(ttk.Frame):
         self.cash_window = None
         self.billing_window = None
         self.history_window = None
+        self.intake_window = None
         self.editing = False
 
         self.summary = tk.StringVar(self)
@@ -486,6 +487,8 @@ class ArcaPanel(ttk.Frame):
             self.billing_window.render()
         if self.history_window is not None and self.history_window.state() != "withdrawn":
             self.history_window.render()
+        if self.intake_window is not None and self.intake_window.state() != "withdrawn":
+            self.intake_window.render()
         if self.dialog is not None and self.dialog.winfo_exists():
             ready = self.job is None
             for button, enabled in zip(self.buttons, (

@@ -169,7 +169,8 @@ class CheckoutTests(unittest.TestCase):
         paused = self.drafts.paused()
         active = self.add_order("22")
         with closing(self.drafts.connect()) as db, db:
-            for table in ("sale_correction_pending", "sale_billing", "cash_pause", "cash_operation", "credit_operation",
+            for table in ("catalog_operation", "sale_correction_pending", "sale_billing", "cash_pause",
+                          "cash_operation", "credit_operation",
                           "sale_outbox", "local_sale",
                           "electronic_attempt"):
                 db.execute(f"DROP TABLE {table}")

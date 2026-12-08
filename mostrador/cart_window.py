@@ -95,7 +95,7 @@ class PausedOrdersDialog(simpledialog.Dialog):
 
 
 class CartWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, arca):
+    def __init__(self, parent: tk.Tk, catalog: Catalog, cart: DraftCart, arca, *, intake=None):
         super().__init__(parent)
         self.withdraw()
         self.title("Carrito · Mostral")
@@ -107,6 +107,7 @@ class CartWindow(tk.Toplevel):
         self.cart = cart
         self.checkout = CheckoutStore(cart.store)
         self.arca = arca
+        self.intake = intake
         self.query = tk.StringVar(self)
         self.detail = tk.StringVar(self)
         self.status = tk.StringVar(self)
@@ -151,9 +152,16 @@ class CartWindow(tk.Toplevel):
         self.lines.bind("<Return>", self.edit_quantity)
         self.lines.bind("<Delete>", self.remove_selected)
 
-        ttk.Label(body, textvariable=self.detail, wraplength=335).grid(
-            row=2, column=0, sticky="nw", padx=(0, 8), pady=(5, 0),
-        )
+        match_detail = ttk.Frame(body)
+        match_detail.grid(row=2, column=0, sticky="nw", padx=(0, 8), pady=(5, 0))
+        ttk.Label(match_detail, textvariable=self.detail, wraplength=335).pack(anchor="w")
+        if self.intake is not None:
+            match_actions = ttk.Frame(match_detail)
+            match_actions.pack(anchor="w", pady=(2, 0))
+            self.rapid_button = ttk.Button(match_actions, text="Venta rápida", command=self.open_quick_search)
+            self.intake_button = ttk.Button(match_actions, text="Alta interna…", command=self.open_intake)
+            self.shortage_button = ttk.Button(match_actions, text="Avisar faltante…", command=self.open_shortage)
+            self.intake_button.pack(side="left", padx=(0, 5))
         controls = ttk.Frame(body)
         controls.grid(row=2, column=1, sticky="e", pady=(5, 0))
         self.quantity_button = ttk.Button(controls, text="Cantidad…", command=self.edit_quantity)
@@ -199,7 +207,7 @@ class CartWindow(tk.Toplevel):
         )
         self.bind("<Control-f>", self.focus_search)
         self.bind("<Control-z>", self.undo)
-        self.bind("<F3>", self.focus_open)
+        self.bind("<F3>", self.open_quick_search)
         self.bind("<F4>", self.open_checkout)
         for slot in FAVORITE_KEYS:
             self.bind(f"<F{slot}>", lambda _event, key=slot: self.add_favorite(key))
@@ -346,6 +354,14 @@ class CartWindow(tk.Toplevel):
     def show_match(self, _event=None):
         selection = self.matches.selection()
         row = self.results.get(selection[0]) if selection else None
+        if self.intake is not None:
+            self.rapid_button.pack_forget()
+            self.shortage_button.pack_forget()
+            if row is None and self.query.get().strip():
+                self.rapid_button.pack(side="left", padx=(0, 5), before=self.intake_button)
+            if row is not None and row["active"]:
+                self.shortage_button.pack(side="left")
+            self.intake_button.state(["disabled" if row is not None else "!disabled"])
         if row is None:
             self.detail.set("Sin resultados." if self.query.get().strip() else "")
             return
@@ -353,6 +369,20 @@ class CartWindow(tk.Toplevel):
         if row["legacy_plu_codes"]:
             details.append(f"PLU {row['legacy_plu_codes']}")
         self.detail.set(" · ".join(value for value in details if value)[:220])
+
+    def open_quick_search(self, _event=None):
+        if not self.results and not self.description.get().strip():
+            self.description.set(self.query.get().strip()[:180])
+        return self.focus_open()
+
+    def open_intake(self):
+        self.intake("create", search=self.query.get().strip()[:180])
+
+    def open_shortage(self):
+        selected = self.matches.selection()
+        row = self.catalog.sale_product(int(selected[0])) if selected else None
+        if row is not None and row["active"]:
+            self.intake("restock", product=row)
 
     def focus_search(self, _event=None):
         self.search.focus_set()
@@ -385,7 +415,7 @@ class CartWindow(tk.Toplevel):
         elif rows:
             self.status.set("Elegí el producto con ↓ y pulsá Enter.")
         else:
-            self.status.set("No se encontró ese código o producto.")
+            self.status.set("Sin coincidencias. Podés usar Venta rápida o solicitar el alta interna.")
         return self.focus_search()
 
     def add_selected(self, _event=None):
