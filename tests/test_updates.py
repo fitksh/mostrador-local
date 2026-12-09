@@ -16,8 +16,9 @@ from mostrador.install_update import launch_update
 from mostrador.release_signing import sign_release
 from mostrador.updates import (
     CACHE_NAME, CONFIG_NAME, INSTALL_MODE, PAGES_URL, PRODUCTION_CHANNEL_URL, PRODUCTION_PUBLIC_KEY,
-    Release, UpdateChannel, UpdateError, version_key,
+    PREPARED_ID_LENGTH, Release, UpdateChannel, UpdateError, prepared_path, version_key,
 )
+from mostrador.update_log import LOG_NAME
 
 
 class Response(BytesIO):
@@ -207,6 +208,39 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(UpdateError, "completo"):
                 self.channel.download(offered, Mock())
         self.assertFalse(any(path.is_file() for path in (self.directory / "preparadas").rglob("*")))
+
+    def test_prepared_installer_uses_a_short_folder_and_is_logged(self):
+        index = self.sign()
+        self.channel.opener.open.side_effect = [Response(index), Response(self.binary)]
+        offered = self.channel.check()
+        prepared = self.channel.download(offered, Mock())
+        self.assertEqual(prepared, prepared_path(self.directory, offered))
+        self.assertEqual(prepared.parent.name, offered.sha256[:PREPARED_ID_LENGTH])
+        self.assertEqual(len(prepared.parent.name), 16)
+        # Con la huella completa la carpeta sumaba 48 caracteres más a una ruta ya cercana a MAX_PATH.
+        self.assertLessEqual(len(str(prepared.relative_to(self.directory))), 70)
+        log = (self.directory / LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("consulta: instalada 0.4.9, disponible 0.4.10", log)
+        self.assertIn("descarga 0.4.10: inicio", log)
+        self.assertIn(f"descarga 0.4.10: verificada SHA-256 {offered.sha256}", log)
+
+    def test_failed_download_logs_the_windows_cause(self):
+        offered = self.channel.verify_index(self.sign())
+        with patch.object(self.channel, "blocks") as blocks:
+            def interrupted():
+                yield b"partial"
+                raise OSError(206, "El nombre del archivo o la extensión es demasiado largo")
+            blocks.return_value = interrupted()
+            with self.assertRaisesRegex(UpdateError, "completo"):
+                self.channel.download(offered, Mock())
+        log = (self.directory / LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("fallida tras 7 bytes", log)
+        self.assertIn("demasiado largo", log)
+
+    def test_up_to_date_check_is_logged(self):
+        self.channel.opener.open.return_value = Response(self.sign("0.4.9"))
+        self.assertIsNone(self.channel.check())
+        self.assertIn("al día (0.4.9 en el canal)", (self.directory / LOG_NAME).read_text(encoding="utf-8"))
 
     def test_reports_missing_space_without_downloading(self):
         offered = self.channel.verify_index(self.sign())
