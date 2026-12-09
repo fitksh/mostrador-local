@@ -43,3 +43,11 @@ Remove-Item Env:MOST26_ARCA_IMAGE
 ```
 
 El ensayo hace una publicación ficticia de $700 a $850 en DYS con Cristi conectado a ambos servicios y Kirchner aislado de DYS. Usa Mostral para registrar una venta de $700, mantener un renglón abierto y otro pausado, recuperar una confirmación de ARCA cuya respuesta se pierde, y enviar un único lote a una NIIMBOT simulada. Las pruebas comprueban la convergencia en ARCA, el `304` de DYS y la cola vacía al reiniciar. Los registros quedan en `.local/most-27`.
+
+## Instalador piloto de Windows
+
+Compilá con `packaging/build.ps1 -Pilot -Version 0.99.1`, con las rutas a Python x64 y `makensis.exe` del comando habitual. El instalador sale en `dist/piloto`. Requiere `MOSTRAL_PILOT_ROOT`, un marcador `mostral-piloto.txt` dentro de esa carpeta, `LOCALAPPDATA` apuntando a su subcarpeta `local` y `/D=` apuntando a su subcarpeta `instalacion`. El paquete de ensayo omite las escrituras de registro y accesos directos.
+
+Desde la raíz del repositorio, ejecutá `python -m tests.techpaez_pos.installer` con `--installer` apuntando al paquete de `dist/piloto`, `--legacy` al directorio `app` extraído del instalador Mostrador Local 0.5.3 y `--previous` al `dist/Mostral` compilado con `-Version 0.99.0` desde `3fe0fc5`. Indicá también `--commit` con el SHA completo que contiene el código del candidato y `--work` con una carpeta local existente para las copias descartables.
+
+El ensayo requiere una cuenta de Windows sin credenciales de ARCA. Los perfiles desechables carecen del certificado de DYS y el canal apunta a loopback. El ensayo prepara una firma Ed25519 efímera, entrega el manifiesto y la descarga desde memoria, ejecuta NSIS y Tk y compara los datos antes y después. El corte termina el proceso de NSIS después del reemplazo y antes de lanzar el candidato. La pausa para provocar el corte sólo se compila con `-Pilot`.

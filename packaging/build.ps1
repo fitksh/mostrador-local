@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)] [string]$MakeNsis,
     [string]$Python = 'python',
-    [ValidatePattern('^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$')] [string]$Version = '0.1.0'
+    [ValidatePattern('^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$')] [string]$Version = '0.1.0',
+    [switch]$Pilot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,9 +25,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo empaquetar Mostral.' }
 
     $app = Join-Path $root 'dist/Mostral'
-    $out = Join-Path $root "dist/Mostral-$Version-windows-x64.exe"
+    $destination = Join-Path $root 'dist'
+    $defines = @()
+    if ($Pilot) {
+        $destination = (New-Item -ItemType Directory -Path (Join-Path $destination 'piloto') -Force).FullName
+        $defines += '/DPILOT_BUILD'
+    }
+    $out = Join-Path $destination "Mostral-$Version-windows-x64.exe"
     & $MakeNsis "/DAPP_VERSION=$Version" "/DAPP_DIR=$app" "/DOUTPUT_EXE=$out" "/DAPP_ICON=$icon" `
-        (Join-Path $PSScriptRoot 'mostrador.nsi')
+        @defines (Join-Path $PSScriptRoot 'mostrador.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo generar el instalador.' }
     Get-FileHash -LiteralPath $out -Algorithm SHA256
 } finally {

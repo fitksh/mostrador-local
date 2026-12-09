@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from tempfile import mkdtemp
@@ -21,6 +22,7 @@ GENERIC_READ = 0x80000000
 GENERIC_WRITE = 0x40000000
 FILE_SHARE_READ = 1
 OPEN_EXISTING, OPEN_ALWAYS = 3, 4
+PENDING_UPDATE = "actualizacion-pendiente"
 
 
 def installation_root() -> Path | None:
@@ -50,11 +52,29 @@ def hold_installation(root: Path, *, checking_startup: bool = False) -> None:
         root / "actualizar.lock", GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS,
     )
     try:
+        if not checking_startup and (root / PENDING_UPDATE).exists():
+            raise UpdateError("Hay una actualización interrumpida. Usá el instalador con /MOSTRADOR-RECOVER para reponer el puesto.")
         # Windows closes this handle at process exit, after Tk and worker threads stop.
         open_windows_file(root / "instalacion.lock", GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS)
     finally:
         if guard is not None:
             close_handle(guard)
+
+
+def wait_for_update_commit(root: Path) -> None:
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            guard = open_windows_file(root / "actualizar.lock", GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS)
+        except OSError as exc:
+            if exc.winerror != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+        else:
+            close_handle(guard)
+            if (root / PENDING_UPDATE).exists():
+                raise UpdateError("El instalador no confirmó la actualización.")
+            return
 
 
 def close_handle(handle) -> None:
