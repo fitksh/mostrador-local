@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from mostrador.arca import _timestamp
@@ -34,6 +35,7 @@ METHODS = {"cash": "Efectivo", "mercado_pago": "Mercado Pago", "on_account": "Fi
 INIT, BOLD_ON, BOLD_OFF, CENTER, LEFT = b"\x1b@", b"\x1bE\x01", b"\x1bE\x00", b"\x1ba\x01", b"\x1ba\x00"
 FEED_AND_CUT = b"\x1bd\x04\x1dV\x42\x00"
 FILE_PREFIX = "archivo:"
+_PRINT_LOCK = Lock()
 
 
 class TicketError(RuntimeError):
@@ -64,8 +66,8 @@ def load_config(path: Path) -> TicketConfig | None:
         return None
     printer, width = raw.get("impresora"), raw.get("ancho", 32)
     codepage, cut = raw.get("codigo", "cp858"), raw.get("corte", True)
-    if (not isinstance(printer, str) or not 1 <= len(printer.strip()) <= 260 or width not in WIDTHS
-            or codepage not in CODEPAGES or not isinstance(cut, bool)):
+    if (not isinstance(printer, str) or not 1 <= len(printer.strip()) <= 260 or type(width) is not int
+            or width not in WIDTHS or not isinstance(codepage, str) or codepage not in CODEPAGES or not isinstance(cut, bool)):
         raise TicketError(f"Revisá {path.name}: impresora, ancho (32, 42 o 48), código (cp858, cp850 o cp437) y corte.")
     return TicketConfig(printer.strip(), width, codepage, cut)
 
@@ -97,16 +99,17 @@ def _quantity(line):
 def _row(left, right, width):
     space = width - len(right)
     if len(left) >= space:
-        return [left[:width], right.rjust(width)]
+        return [*textwrap.wrap(left, width), *textwrap.wrap(right.rjust(width), width)]
     return [left + right.rjust(width - len(left))]
 
 
 def ticket_lines(sale, width, *, copy_number=1, business="Dulce y Salado"):
     """Texto del ticket, línea por línea, sin exceder `width` caracteres."""
-    if width not in WIDTHS:
+    if type(width) is not int or width not in WIDTHS:
         raise ValueError("Ancho de ticket no admitido")
     occurred = _timestamp(sale["occurred_at"]).astimezone()
-    lines = [("center", business), ("center", "Detalle de venta"), ("center", "No válido como factura")]
+    lines = [("center", part) for part in textwrap.wrap(_plain(business), width)]
+    lines.extend([("center", "Detalle de venta"), ("center", "No válido como factura")])
     if copy_number > 1:
         lines.append(("center", f"REIMPRESIÓN {copy_number - 1}"))
     lines.append(("left", "-" * width))
@@ -131,24 +134,31 @@ def ticket_lines(sale, width, *, copy_number=1, business="Dulce y Salado"):
 
 
 def preview(sale, config, *, copy_number=1):
-    return "\n".join(text.center(config.width).rstrip() if style == "center" else text
-                     for style, text in ticket_lines(sale, config.width, copy_number=copy_number))
+    lines = []
+    for style, text in ticket_lines(sale, config.width, copy_number=copy_number):
+        text = encode(text, config.codepage).decode(config.codepage)
+        lines.append(text.center(config.width).rstrip() if style == "center" else text)
+    return "\n".join(lines)
 
 
 def encode(text, codepage):
-    """Codifica para la impresora. Lo que la tabla no tiene pierde el acento en vez de romper el ticket."""
+    """Codifica cada carácter visible en un byte, sin insertar comandos de la impresora."""
     out = bytearray()
     for char in text:
+        if unicodedata.category(char) == "Cc":
+            out += b"?"
+            continue
         try:
             out += char.encode(codepage)
         except UnicodeEncodeError:
             plain = unicodedata.normalize("NFKD", char).encode("ascii", "ignore")
-            out += plain or b"?"
+            out += plain if len(plain) == 1 else b"?"
     return bytes(out)
 
 
 def escpos(sale, config, *, copy_number=1):
     data = bytearray(INIT + b"\x1bt" + bytes((CODEPAGES[config.codepage],)))
+    data += b"\x1bM" + bytes((1 if config.width == 42 else 0,))
     for style, text in ticket_lines(sale, config.width, copy_number=copy_number):
         data += CENTER if style == "center" else LEFT
         data += BOLD_ON if style == "bold" else b""
@@ -202,11 +212,19 @@ class TicketPrinter:
         return preview(sale, self.config, copy_number=self.copies(sale["operation_id"]) + 1)
 
     def print(self, sale):
+        if not _PRINT_LOCK.acquire(blocking=False):
+            raise TicketError("Hay otro ticket en curso. Esperá a que termine antes de imprimir.")
+        try:
+            return self._print(sale)
+        finally:
+            _PRINT_LOCK.release()
+
+    def _print(self, sale):
         operation_id = sale["operation_id"]
         copy_number = self.copies(operation_id) + 1
         data = escpos(sale, self.config, copy_number=copy_number)
         try:
-            self.printer.send(f"Ticket {operation_id[:8]}", data)
+            self.printer.send(f"Mostral Ticket {operation_id}", data)
         except TicketError as error:
             self._mark(operation_id, error=str(error))
             raise

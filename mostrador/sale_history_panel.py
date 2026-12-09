@@ -17,7 +17,7 @@ from mostrador.sale_history import (
     HISTORY_PAGE, VOID_SALE, CorrectionStore, HistoryClient, HistoryStore, business_date, sale_detail, whatsapp_url,
 )
 from mostrador.sale_sync import NETWORK_DOWN
-from mostrador.thermal_ticket import CONFIG_NAME, TicketError, TicketPrinter, load_config
+from mostrador.thermal_ticket import CONFIG_NAME, TicketError, TicketPrinter, load_config, preview
 
 SALE_LABELS = {"confirmed": "Confirmada", "pending": "Pendiente de envío", "review": "Para revisar"}
 
@@ -70,12 +70,17 @@ class ShareDialog(simpledialog.Dialog):
             self.notice.set("WhatsApp abierto. Revisá el destinatario y el mensaje antes de enviarlo.")
 
 
-class TicketDialog(simpledialog.Dialog):
+class TicketDialog(tk.Toplevel):
     """Vista previa e impresión por pedido. Un error de impresión no cambia la venta."""
 
     def __init__(self, parent, drafts, sale):
+        super().__init__(parent)
+        self.title("Ticket")
+        self.transient(parent)
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.sale = sale
-        self.notice = tk.StringVar(parent)
+        self.notice = tk.StringVar(self)
+        self._poll = None
         self.printer = None
         try:
             config = load_config(drafts.path.with_name(CONFIG_NAME))
@@ -87,24 +92,26 @@ class TicketDialog(simpledialog.Dialog):
             self.printer = TicketPrinter(drafts, config)
             problem = ""
         self.notice.set(problem)
-        super().__init__(parent, "Ticket")
-
-    def body(self, parent):
-        self.preview = ScrolledText(parent, width=50, height=22, wrap="none", font=("Consolas", 10))
+        body = ttk.Frame(self, padding=8)
+        body.pack(fill="both", expand=True)
+        self.preview = ScrolledText(body, width=50, height=22, wrap="none", font=("Consolas", 10))
         self.preview.pack(fill="both", expand=True)
         if self.printer is not None:
             write_text(self.preview, self.printer.preview(self.sale))
-        ttk.Label(parent, textvariable=self.notice, wraplength=420).pack(anchor="w", pady=(6, 0))
-        return self.preview
-
-    def buttonbox(self):
+        ttk.Label(body, textvariable=self.notice, wraplength=420).pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(self, padding=4)
         row.pack()
         self.print_button = ttk.Button(row, text="Imprimir", command=self.send)
         self.print_button.pack(side="left", padx=4)
-        ttk.Button(row, text="Cerrar", command=self.cancel).pack(side="left", padx=4)
+        ttk.Button(row, text="Cerrar", command=self.destroy).pack(side="left", padx=4)
         self.print_button.state(["!disabled" if self.printer else "disabled"])
-        self.bind("<Escape>", self.cancel)
+        self.bind("<Escape>", lambda _: self.destroy())
+
+    def destroy(self):
+        if self._poll is not None:
+            self.after_cancel(self._poll)
+            self._poll = None
+        super().destroy()
 
     def send(self):
         if self.printer is None or self.print_button.instate(["disabled"]):
@@ -122,20 +129,21 @@ class TicketDialog(simpledialog.Dialog):
                 outcome["error"] = "No se pudo imprimir el ticket. La venta ya está guardada."
 
         def check():
+            self._poll = None
             if worker.is_alive():
-                self.after(150, check)
+                self._poll = self.after(150, check)
                 return
             self.print_button.state(["!disabled"])
             if "error" in outcome:
                 self.notice.set(outcome["error"] + " Podés reintentar o seguir cobrando.")
             else:
                 copy = outcome["copy"]
-                self.notice.set("Ticket impreso." if copy == 1 else f"Reimpresión {copy - 1} enviada.")
-                write_text(self.preview, self.printer.preview(self.sale))
+                self.notice.set("Ticket enviado." if copy == 1 else f"Reimpresión {copy - 1} enviada.")
+                write_text(self.preview, preview(self.sale, self.printer.config, copy_number=copy + 1))
 
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        self.after(150, check)
+        self._poll = self.after(150, check)
 
 
 class HistoryWindow(tk.Toplevel):
@@ -148,6 +156,7 @@ class HistoryWindow(tk.Toplevel):
         self.bind("<Escape>", lambda _: self.withdraw())
         self.scope = None
         self.snapshot = self.options = self.pending = None
+        self.ticket_window = None
         self.adjustments, self.cursor = [], None
         self.page, self.more_rows = 0, False
         self.rows = {}
@@ -236,6 +245,9 @@ class HistoryWindow(tk.Toplevel):
                  session.token, VOID_SALE in session.info.permissions) if (
             session and panel.client and panel.outbox) else None
         if scope != self.scope:
+            if self.ticket_window is not None and self.ticket_window.winfo_exists():
+                self.ticket_window.destroy()
+            self.ticket_window = None
             self.scope = scope
             self.snapshot = self.options = None
             self.adjustments, self.cursor, self.page, self.more_rows = [], None, 0, False
@@ -392,12 +404,12 @@ class HistoryWindow(tk.Toplevel):
     def ticket(self):
         if self.snapshot is None:
             return
-        self.panel.editing = True
-        try:
-            TicketDialog(self, self.panel.outbox.drafts, self.snapshot)
-        finally:
-            self.panel.editing = False
-            self.buttons()
+        if self.ticket_window is not None and self.ticket_window.winfo_exists():
+            if self.ticket_window.sale["operation_id"] == self.snapshot["operation_id"]:
+                self.ticket_window.lift()
+                return
+            self.ticket_window.destroy()
+        self.ticket_window = TicketDialog(self, self.panel.outbox.drafts, self.snapshot)
 
     def correct(self, kind):
         button = self.void_button if kind == "void" else self.return_button

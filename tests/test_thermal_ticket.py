@@ -1,18 +1,24 @@
+import ctypes as ct
 import json
+import re
+import tkinter as tk
 import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, get_ident
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from mostrador.checkout import save_sale
 from mostrador.drafts import DraftStore
 from mostrador.sale_history import HistoryStore
+from mostrador.sale_history_panel import TicketDialog
 from mostrador.thermal_ticket import (
     CONFIG_NAME, FilePrinter, PaperOut, TicketConfig, TicketError, TicketPrinter, encode, escpos, load_config,
     preview, ticket_lines,
 )
-from mostrador.windows_ticket import JOB_DONE, JOB_PAPER_OUT, PAPER_OUT, WindowsRawPrinter
+from mostrador.windows_ticket import JOB_DELETING, JOB_DONE, JOB_PAPER_OUT, PAPER_OUT, WinSpool, WindowsRawPrinter
 
 STATION, OPERATOR, SHIFT, REGISTER = (str(uuid4()) for _ in range(4))
 LINES = [
@@ -77,6 +83,68 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(encode("Łódź ñ", "cp437"), b"?\xa2dz \xa4")  # ó y ñ existen; ź pierde el acento.
         self.assertEqual(encode("✓", "cp850"), b"?")
 
+    def test_escpos_limits_encoded_width_and_strips_inline_commands(self):
+        sale = self.sale | {"lines": [self.sale["lines"][0] | {"description": "\ufb03" * 42 + "X\x1bp\x00"}]}
+        for width, font in ((32, 0), (42, 1), (48, 0)):
+            config = TicketConfig("POS", width)
+            data = escpos(sale, config)
+            self.assertTrue(data.startswith(b"\x1b@\x1bt\x13\x1bM" + bytes((font,))))
+            self.assertNotIn(b"\x1bp", data)
+            for raw_line in data[8:].split(b"\n")[:-1]:
+                printed = re.sub(rb"\x1b[aE].", b"", raw_line)
+                self.assertLessEqual(len(printed), width)
+
+    def test_ticket_window_allows_tk_events_during_a_slow_print(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk no est\u00e1 disponible: {error}")
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        started, finish, finished = Event(), Event(), Event()
+        printer = Mock()
+        printer.preview.return_value = "Vista previa ficticia"
+        printer.config = self.config
+        threads = []
+
+        def delayed_print(_sale):
+            threads.append(get_ident())
+            started.set()
+            finish.wait(5)
+            finished.set()
+            return 1
+
+        printer.print.side_effect = delayed_print
+        with patch("mostrador.sale_history_panel.load_config", return_value=self.config), patch(
+                "mostrador.sale_history_panel.TicketPrinter", return_value=printer):
+            dialog = TicketDialog(root, self.drafts, self.sale)
+        try:
+            dialog.send()
+            self.assertTrue(started.wait(2))
+            self.assertNotEqual(threads[0], get_ident())
+            self.assertIsNone(root.grab_current())
+            checkout = []
+            root.after(0, lambda: checkout.append("Cobro ficticio"))
+            root.update()
+            self.assertEqual(checkout, ["Cobro ficticio"])
+            self.assertTrue(dialog.print_button.instate(["disabled"]))
+            dialog.destroy()
+        finally:
+            finish.set()
+            self.assertTrue(finished.wait(2))
+
+    def test_reopening_the_ticket_during_a_print_does_not_submit_again(self):
+        device = Mock()
+        second_window = TicketPrinter(self.drafts, self.config, printer=device)
+        def attempt_retry(*_args):
+            with self.assertRaisesRegex(TicketError, "Hay otro ticket en curso"):
+                second_window.print(self.sale)
+        device.send.side_effect = attempt_retry
+        first_window = TicketPrinter(self.drafts, self.config, printer=device)
+        self.assertEqual(first_window.print(self.sale), 1)
+        device.send.assert_called_once()
+        self.assertEqual(second_window.copies(self.operation_id), 1)
+
     def test_configuration_is_optional_and_validated(self):
         path = self.folder / CONFIG_NAME
         self.assertIsNone(load_config(path))
@@ -85,7 +153,9 @@ class TicketTests(unittest.TestCase):
         path.write_text(json.dumps({"activo": True, "impresora": "POS-80", "ancho": 48, "codigo": "cp850"}),
                         encoding="utf-8")
         self.assertEqual(load_config(path), TicketConfig("POS-80", 48, "cp850", True))
-        for broken in ('{"activo": true, "impresora": "POS", "ancho": 40}', '{"activo": true}', "{"):
+        for broken in ('{"activo": true, "impresora": "POS", "ancho": 40}',
+                       '{"activo": true, "impresora": "POS", "ancho": 32.0}',
+                       '{"activo": true, "impresora": "POS", "codigo": []}', '{"activo": true}', "{"):
             path.write_text(broken, encoding="utf-8")
             with self.assertRaises(TicketError):
                 load_config(path)
@@ -123,9 +193,10 @@ class TicketTests(unittest.TestCase):
 
 
 class FakeSpool:
-    def __init__(self, status=0, attributes=0, job_states=(JOB_DONE,)):
+    def __init__(self, status=0, attributes=0, job_states=(JOB_DONE,), *, cancel_state=None):
         self.status, self.attributes, self.job_states = status, attributes, list(job_states)
         self.written, self.cancelled, self.closed = [], [], 0
+        self.cancel_state, self.pending_document = cancel_state, None
 
     def open(self, name):
         return name
@@ -134,10 +205,14 @@ class FakeSpool:
         self.closed += 1
 
     def printer_state(self, handle):
-        return self.status, self.attributes
+        return self.status, self.attributes, int(self.pending_document is not None)
+
+    def has_pending_document(self, handle, document, jobs):
+        return document == self.pending_document
 
     def write_raw(self, handle, document, data):
         self.written.append((document, data))
+        self.pending_document = document
         return 7
 
     def job_status(self, handle, job):
@@ -145,6 +220,9 @@ class FakeSpool:
 
     def cancel(self, handle, job):
         self.cancelled.append(job)
+        self.job_states = [self.cancel_state]
+        if self.cancel_state is None:
+            self.pending_document = None
 
 
 class WindowsQueueTests(unittest.TestCase):
@@ -175,6 +253,37 @@ class WindowsQueueTests(unittest.TestCase):
         with self.assertRaises(TicketError):
             self.printer(spool, ticks=[0, 1, 20]).send("Ticket", b"datos")
         self.assertEqual(spool.cancelled, [7])
+
+    def test_retry_while_windows_is_still_deleting_never_submits_again(self):
+        spool = FakeSpool(job_states=(JOB_PAPER_OUT,), cancel_state=JOB_DELETING)
+        with self.assertRaisesRegex(TicketError, "tiene el ticket en la cola"):
+            self.printer(spool).send("Ticket", b"datos")
+        with self.assertRaisesRegex(TicketError, "Ya hay un ticket"):
+            self.printer(spool).send("Ticket", b"datos")
+        self.assertEqual(spool.written, [("Ticket", b"datos")])
+        self.assertEqual(spool.cancelled, [7])
+        spool.pending_document, spool.job_states = None, [JOB_DONE]
+        self.assertEqual(self.printer(spool).send("Ticket", b"datos"), 7)
+        self.assertEqual(len(spool.written), 2)
+
+    @unittest.skipUnless(hasattr(ct, "WinDLL"), "Requiere ctypes de Windows")
+    def test_failed_end_doc_aborts_and_reports_failure_with_binary_write(self):
+        with patch("mostrador.windows_ticket.ct.WinDLL") as library:
+            spool = WinSpool()
+        native = library.return_value
+        native.StartDocPrinterW.return_value = 7
+        native.AbortPrinter.return_value = True
+
+        def write(_handle, data, length, written):
+            self.assertEqual(data[:length], b"a\x00b")
+            written._obj.value = length
+            return True
+
+        native.WritePrinter.side_effect = write
+        native.EndDocPrinter.return_value = False
+        with self.assertRaisesRegex(TicketError, "ticket completo"):
+            spool.write_raw(10, "Ticket", b"a\x00b")
+        native.AbortPrinter.assert_called_once_with(10)
 
     def test_completed_or_released_job_succeeds(self):
         for states in ((0, JOB_DONE), (None,)):

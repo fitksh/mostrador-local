@@ -109,7 +109,7 @@ En el perfil del puesto, guardá `ticket.json` junto a `balanza.json`, en `%LOCA
 
 Sin el archivo, o con `"activo": false`, Mostral cobra igual y el botón queda sin impresora.
 
-**Errores.** Mostral revisa la cola antes de enviar. Si falta papel, la tapa está abierta o la impresora está fuera de línea, avisa y no imprime. Si el trabajo se traba en la cola, lo cancela antes de avisar, así reintentar no deja dos tickets esperando. Un error de impresión nunca cambia la venta, el cobro ni la factura: se puede reintentar o seguir cobrando.
+**Errores.** Mostral revisa el estado de la cola antes de enviar. Si el trabajo se traba, solicita retirarlo. Si Windows aún tiene un trabajo pendiente de esa venta, Mostral evita enviarlo de nuevo y muestra un aviso. Podés seguir cobrando mientras se imprime o mientras revisás la cola.
 
 Para ensayar en TechPaez sin impresora, usá `"impresora": "archivo:C:/ruta/tickets"`. Cada ticket queda como un archivo `.bin` con los bytes ESC/POS. Para simular que falta papel, creá un archivo `SIN-PAPEL` en esa carpeta.
 

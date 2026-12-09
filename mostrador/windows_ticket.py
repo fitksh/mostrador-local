@@ -1,7 +1,6 @@
 """Envío RAW de tickets ESC/POS a una cola de Windows (MOST-32).
 
-Antes de enviar consulta el estado de la cola. Si el trabajo queda trabado (sin papel, tapa abierta,
-fuera de línea), lo borra antes de avisar, así un reintento no deja dos tickets esperando en la cola.
+Antes de enviar comprueba el estado de la impresora y los trabajos pendientes de la venta.
 """
 
 import ctypes as ct
@@ -12,12 +11,15 @@ from time import monotonic, sleep
 from mostrador.thermal_ticket import PaperOut, TicketError
 
 PAPER_OUT = 0x10                       # PRINTER_STATUS_PAPER_OUT
-PRINTER_ATTENTION = 0x2 | 0x8 | 0x80 | 0x400 | 0x1000 | 0x400000  # error, atasco, fuera de línea, ...
+PRINTER_ATTENTION = 0x1 | 0x2 | 0x8 | 0x80 | 0x400 | 0x1000 | 0x400000  # error, atasco, fuera de línea, ...
 WORK_OFFLINE = 0x400                   # PRINTER_ATTRIBUTE_WORK_OFFLINE
 JOB_PAPER_OUT = 0x40
 JOB_ATTENTION = 0x1 | 0x2 | 0x20 | 0x40 | 0x200 | 0x400
+JOB_DELETING = 0x4
+JOB_DELETED = 0x100
 JOB_DONE = 0x80 | 0x1000               # PRINTED / COMPLETE
 JOB_NOT_FOUND = (87, 1168)
+INSUFFICIENT_BUFFER = 122
 JOB_CONTROL_DELETE = 5
 WAIT_SECONDS = 8
 
@@ -37,10 +39,16 @@ class _PrinterInfo2(ct.Structure):
     ]
 
 
+class _SystemTime(ct.Structure):
+    _fields_ = [(part, win.WORD) for part in (
+        "year", "month", "day_of_week", "day", "hour", "minute", "second", "milliseconds")]
+
+
 class _JobInfo1(ct.Structure):
     _fields_ = [("id", win.DWORD), ("printer", win.LPWSTR), ("machine", win.LPWSTR), ("user", win.LPWSTR),
                 ("document", win.LPWSTR), ("datatype", win.LPWSTR), ("status_text", win.LPWSTR),
-                ("status", win.DWORD)]
+                ("status", win.DWORD), ("priority", win.DWORD), ("position", win.DWORD), ("total_pages", win.DWORD),
+                ("pages_printed", win.DWORD), ("submitted", _SystemTime)]
 
 
 class WinSpool:
@@ -65,8 +73,11 @@ class WinSpool:
         self._write = api("WritePrinter", win.BOOL, win.HANDLE, pointer, win.DWORD, dword_pointer)
         self._end_page = api("EndPagePrinter", win.BOOL, win.HANDLE)
         self._end = api("EndDocPrinter", win.BOOL, win.HANDLE)
+        self._abort = api("AbortPrinter", win.BOOL, win.HANDLE)
         self._get_job = api("GetJobW", win.BOOL, win.HANDLE, win.DWORD, win.DWORD, pointer, win.DWORD, dword_pointer)
         self._set_job = api("SetJobW", win.BOOL, win.HANDLE, win.DWORD, win.DWORD, pointer, win.DWORD)
+        self._enum_jobs = api("EnumJobsW", win.BOOL, win.HANDLE, win.DWORD, win.DWORD, win.DWORD,
+                              pointer, win.DWORD, dword_pointer, dword_pointer)
 
     @staticmethod
     def _error(action):
@@ -89,22 +100,33 @@ class WinSpool:
         if not self._get_printer(handle, 2, buffer, len(buffer), ct.byref(needed)):
             raise self._error("No se pudo consultar la impresora de tickets")
         info = _PrinterInfo2.from_buffer(buffer)
-        return info.status, info.attributes
+        return info.status, info.attributes, info.jobs
 
     def write_raw(self, handle, document, data):
         info = _DocInfo(document, None, "RAW")
         job = self._start(handle, 1, ct.byref(info))
         if not job:
             raise self._error("Windows no aceptó el ticket")
-        try:
-            written = win.DWORD()
-            if not (self._start_page(handle) and self._write(handle, data, len(data), ct.byref(written))
-                    and written.value == len(data) and self._end_page(handle)):
-                self.cancel(handle, job)
-                raise self._error("No se pudo enviar el ticket completo")
-        finally:
-            self._end(handle)
-        return job
+        written = win.DWORD()
+        if (self._start_page(handle) and self._write(handle, data, len(data), ct.byref(written))
+                and written.value == len(data) and self._end_page(handle) and self._end(handle)):
+            return job
+        error = self._error("No se pudo enviar el ticket completo")
+        if not self._abort(handle):
+            raise self._error("Windows no pudo descartar el ticket incompleto. Revisá la cola") from error
+        raise error
+
+    def has_pending_document(self, handle, document, jobs):
+        needed, returned = win.DWORD(), win.DWORD()
+        if self._enum_jobs(handle, 0, jobs, 1, None, 0, ct.byref(needed), ct.byref(returned)):
+            return False
+        if ct.get_last_error() != INSUFFICIENT_BUFFER or not needed.value:
+            raise self._error("No se pudo consultar la cola de tickets")
+        buffer = ct.create_string_buffer(needed.value)
+        if not self._enum_jobs(handle, 0, jobs, 1, buffer, len(buffer), ct.byref(needed), ct.byref(returned)):
+            raise self._error("No se pudo consultar la cola de tickets")
+        entries = (_JobInfo1 * returned.value).from_buffer(buffer)
+        return any(entry.document == document and not entry.status & (JOB_DONE | JOB_DELETED) for entry in entries)
 
     def job_status(self, handle, job):
         needed = win.DWORD()
@@ -118,7 +140,11 @@ class WinSpool:
         raise self._error("No se pudo consultar el ticket en la cola")
 
     def cancel(self, handle, job):
-        self._set_job(handle, job, 0, None, JOB_CONTROL_DELETE)
+        if not self._set_job(handle, job, 0, None, JOB_CONTROL_DELETE):
+            error = self._error("Windows no confirmó la cancelación del ticket. Revisá la cola")
+            state = self.job_status(handle, job)
+            if state is not None and not state & (JOB_DONE | JOB_DELETED):
+                raise error
 
 
 class WindowsRawPrinter:
@@ -131,22 +157,36 @@ class WindowsRawPrinter:
         spool = self.spool or WinSpool()
         handle = spool.open(self.name)
         try:
-            status, attributes = spool.printer_state(handle)
+            status, attributes, jobs = spool.printer_state(handle)
             if status & PAPER_OUT:
                 raise PaperOut("La impresora de tickets no tiene papel. Cambiá el rollo y reintentá.")
             if status & PRINTER_ATTENTION or attributes & WORK_OFFLINE:
                 raise TicketError("La impresora de tickets requiere atención: revisá cable, tapa y encendido.")
+            if jobs and spool.has_pending_document(handle, document, jobs):
+                raise TicketError("Ya hay un ticket de esta venta en la cola. Revisá su estado antes de reintentar.")
             job = spool.write_raw(handle, document, data)
             deadline = self.clock() + WAIT_SECONDS
             while True:
-                state = spool.job_status(handle, job)
+                try:
+                    state = spool.job_status(handle, job)
+                except TicketError:
+                    spool.cancel(handle, job)
+                    raise
                 if state is None or state & JOB_DONE:
                     return job
-                if state & JOB_ATTENTION or self.clock() >= deadline:
-                    spool.cancel(handle, job)
+                if state & JOB_DELETED:
+                    raise TicketError("El ticket fue eliminado de la cola.")
+                if state & (JOB_ATTENTION | JOB_DELETING) or self.clock() >= deadline:
+                    if not state & JOB_DELETING:
+                        spool.cancel(handle, job)
+                    remaining = spool.job_status(handle, job)
+                    if remaining is not None and remaining & JOB_DONE:
+                        return job
+                    if remaining is not None and not remaining & JOB_DELETED:
+                        raise TicketError("Windows aún tiene el ticket en la cola. Revisá su estado antes de reintentar.")
                     if state & JOB_PAPER_OUT:
-                        raise PaperOut("La impresora se quedó sin papel. Se canceló el ticket: cambiá el rollo y reintentá.")
-                    raise TicketError("El ticket no salió y se canceló en la cola. Revisá la impresora y reintentá.")
+                        raise PaperOut("La impresora se quedó sin papel. Cambiá el rollo y reintentá.")
+                    raise TicketError("El ticket se retiró de la cola. Revisá la impresora y reintentá.")
                 self.pause(0.2)
         finally:
             spool.close(handle)
