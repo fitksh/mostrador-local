@@ -106,9 +106,11 @@ class HistoryStore:
         if row is None:
             return None
         identifier, occurred_at, total, snapshot, station, operator = row
-        lines = [_wire_line(line) for line in json.loads(snapshot)["lines"]]
+        saved = json.loads(snapshot)
+        lines = [_wire_line(line) for line in saved["lines"]]
         return _sale(dict(operation_id=identifier, occurred_at=occurred_at, total=total,
-                          station_id=station, operator_id=operator, currency="ARS", lines=lines), identifier)
+                          station_id=station, operator_id=operator, currency="ARS", lines=lines,
+                          payments=saved.get("payments", [])), identifier)
 
 
 def _sale(sale, identifier):

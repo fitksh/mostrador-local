@@ -92,6 +92,27 @@ Buscá o escaneá la ficha a granel. **Balanza** muestra el peso, el precio por 
 
 En un perfil de prueba de TechPaez, usá `{"modo":"simulador"}` en `balanza.json`. Elegí el escenario en **Balanza · simulador** y volvé a **Buscar** con `Ctrl+F` para capturar con Enter. El simulador ofrece cero, 300 g, 2 kg, movimiento, trama incompleta, falta de respuesta y desconexión.
 
+### Imprimir un ticket térmico (opcional)
+
+Cada puesto puede tener su propia impresora térmica ESC/POS de 58 u 80 mm. El ticket es un detalle comercial, no una factura, y sólo se imprime cuando se pide: en **Historial**, buscá la venta por su número, abrila y elegí **Ticket…**. La ventana muestra la vista previa con el ancho real. Las copias siguientes salen marcadas como reimpresión. El detalle para WhatsApp sigue disponible igual que antes. El ticket no usa la NIIMBOT ni la Aura.
+
+En el perfil del puesto, guardá `ticket.json` junto a `balanza.json`, en `%LOCALAPPDATA%\Mostral\datos`:
+
+```json
+{"activo": true, "impresora": "POS-58", "ancho": 32, "codigo": "cp858", "corte": true}
+```
+
+- **`impresora`:** el nombre de la cola de Windows. Tiene que aceptar datos RAW: controlador del fabricante o "Generic / Text Only".
+- **`ancho`:** 32 caracteres para 58 mm, 48 para 80 mm, o 42 si la impresora usa la fuente chica.
+- **`codigo`:** la tabla de caracteres de la impresora (`cp858`, `cp850` o `cp437`). Lo que la tabla no tenga sale sin acento.
+- **`corte`:** `false` si la impresora no tiene cortador.
+
+Sin el archivo, o con `"activo": false`, Mostral cobra igual y el botón queda sin impresora.
+
+**Errores.** Mostral revisa la cola antes de enviar. Si falta papel, la tapa está abierta o la impresora está fuera de línea, avisa y no imprime. Si el trabajo se traba en la cola, lo cancela antes de avisar, así reintentar no deja dos tickets esperando. Un error de impresión nunca cambia la venta, el cobro ni la factura: se puede reintentar o seguir cobrando.
+
+Para ensayar en TechPaez sin impresora, usá `"impresora": "archivo:C:/ruta/tickets"`. Cada ticket queda como un archivo `.bin` con los bytes ESC/POS. Para simular que falta papel, creá un archivo `SIN-PAPEL` en esa carpeta.
+
 ## Etiquetas de góndola
 
 Para el catálogo de venta, elegí un solo puesto de góndola por local. En ese perfil guardá `{"encargado":true}` en `etiquetas.json`, junto a la carpeta `datos` de `%LOCALAPPDATA%\Mostral` (o `%LOCALAPPDATA%\Mostrador Local` si usa el perfil anterior). Reiniciá Mostral. Los puestos sin ese archivo válido actualizan y usan los mismos precios. La preparación y el envío de etiquetas quedan en el puesto elegido. Si cambiás de encargado, resolvé el lote del puesto anterior y quitá su archivo antes de habilitar el nuevo.

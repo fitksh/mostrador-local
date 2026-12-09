@@ -17,9 +17,10 @@ from mostrador.intake import create_intake_schema
 from mostrador.sale_billing import create_billing_schema
 from mostrador.sale_history import create_correction_schema
 from mostrador.sale_sync import migrate_outbox
+from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 9
+OPERATIONS_VERSION = 10
 
 
 class DraftError(CartError):
@@ -64,6 +65,8 @@ class DraftStore:
                 create_intake_schema(db)
             if version < 9:
                 create_catalog_report_schema(db)
+            if version < 10:
+                create_ticket_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

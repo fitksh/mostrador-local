@@ -1,6 +1,7 @@
 """Historial, correcciones y vista previa del detalle comercial."""
 
 import sqlite3
+import threading
 import tkinter as tk
 import webbrowser
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from mostrador.sale_history import (
     HISTORY_PAGE, VOID_SALE, CorrectionStore, HistoryClient, HistoryStore, business_date, sale_detail, whatsapp_url,
 )
 from mostrador.sale_sync import NETWORK_DOWN
+from mostrador.thermal_ticket import CONFIG_NAME, TicketError, TicketPrinter, load_config
 
 SALE_LABELS = {"confirmed": "Confirmada", "pending": "Pendiente de envío", "review": "Para revisar"}
 
@@ -66,6 +68,74 @@ class ShareDialog(simpledialog.Dialog):
             self.notice.set(str(error))
         else:
             self.notice.set("WhatsApp abierto. Revisá el destinatario y el mensaje antes de enviarlo.")
+
+
+class TicketDialog(simpledialog.Dialog):
+    """Vista previa e impresión por pedido. Un error de impresión no cambia la venta."""
+
+    def __init__(self, parent, drafts, sale):
+        self.sale = sale
+        self.notice = tk.StringVar(parent)
+        self.printer = None
+        try:
+            config = load_config(drafts.path.with_name(CONFIG_NAME))
+        except TicketError as error:
+            config, problem = None, str(error)
+        else:
+            problem = f"Este puesto no tiene impresora de tickets ({CONFIG_NAME}). La venta ya está guardada."
+        if config is not None:
+            self.printer = TicketPrinter(drafts, config)
+            problem = ""
+        self.notice.set(problem)
+        super().__init__(parent, "Ticket")
+
+    def body(self, parent):
+        self.preview = ScrolledText(parent, width=50, height=22, wrap="none", font=("Consolas", 10))
+        self.preview.pack(fill="both", expand=True)
+        if self.printer is not None:
+            write_text(self.preview, self.printer.preview(self.sale))
+        ttk.Label(parent, textvariable=self.notice, wraplength=420).pack(anchor="w", pady=(6, 0))
+        return self.preview
+
+    def buttonbox(self):
+        row = ttk.Frame(self, padding=4)
+        row.pack()
+        self.print_button = ttk.Button(row, text="Imprimir", command=self.send)
+        self.print_button.pack(side="left", padx=4)
+        ttk.Button(row, text="Cerrar", command=self.cancel).pack(side="left", padx=4)
+        self.print_button.state(["!disabled" if self.printer else "disabled"])
+        self.bind("<Escape>", self.cancel)
+
+    def send(self):
+        if self.printer is None or self.print_button.instate(["disabled"]):
+            return
+        self.print_button.state(["disabled"])
+        self.notice.set("Imprimiendo…")
+        outcome = {}
+
+        def work():
+            try:
+                outcome["copy"] = self.printer.print(self.sale)
+            except TicketError as error:
+                outcome["error"] = str(error)
+            except Exception:  # noqa: BLE001 - la venta ya está guardada; sólo se informa.
+                outcome["error"] = "No se pudo imprimir el ticket. La venta ya está guardada."
+
+        def check():
+            if worker.is_alive():
+                self.after(150, check)
+                return
+            self.print_button.state(["!disabled"])
+            if "error" in outcome:
+                self.notice.set(outcome["error"] + " Podés reintentar o seguir cobrando.")
+            else:
+                copy = outcome["copy"]
+                self.notice.set("Ticket impreso." if copy == 1 else f"Reimpresión {copy - 1} enviada.")
+                write_text(self.preview, self.printer.preview(self.sale))
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        self.after(150, check)
 
 
 class HistoryWindow(tk.Toplevel):
@@ -122,10 +192,12 @@ class HistoryWindow(tk.Toplevel):
         controls = ttk.Frame(frame)
         controls.pack(fill="x")
         self.share_button = ttk.Button(controls, text="Detalle para WhatsApp…", command=self.share)
+        self.ticket_button = ttk.Button(controls, text="Ticket…", command=self.ticket)
         self.return_button = ttk.Button(controls, text="Devolver…", command=lambda: self.correct("return"))
         self.void_button = ttk.Button(controls, text="Anular…", command=lambda: self.correct("void"))
         self.more_corrections = ttk.Button(controls, text="Más ajustes", command=self.load_more)
-        for button in (self.share_button, self.return_button, self.void_button, self.more_corrections):
+        for button in (self.share_button, self.ticket_button, self.return_button, self.void_button,
+                       self.more_corrections):
             button.pack(side="left", padx=(0, 5))
         saved = ttk.Frame(frame)
         saved.pack(fill="x", pady=(7, 0))
@@ -233,7 +305,8 @@ class HistoryWindow(tk.Toplevel):
             (self.search_button, ready), (self.previous_button, ready and self.page > 0),
             (self.more_button, ready and self.more_rows), (self.detail_button, ready and self.sales.selection()),
             (self.remote_button, ready and self.query["identifier"].get().strip()),
-            (self.share_button, ready and self.snapshot), (self.return_button, can_correct),
+            (self.share_button, ready and self.snapshot), (self.ticket_button, ready and self.snapshot),
+            (self.return_button, can_correct),
             (self.void_button, can_correct and self.options.can_void), (self.more_corrections, ready and self.cursor),
             (self.recover_button, owned and VOID_SALE in current.info.permissions),
             (self.discard_button, owned and pending.rejection),
@@ -312,6 +385,16 @@ class HistoryWindow(tk.Toplevel):
         self.panel.editing = True
         try:
             ShareDialog(self, sale_detail(self.snapshot))
+        finally:
+            self.panel.editing = False
+            self.buttons()
+
+    def ticket(self):
+        if self.snapshot is None:
+            return
+        self.panel.editing = True
+        try:
+            TicketDialog(self, self.panel.outbox.drafts, self.snapshot)
         finally:
             self.panel.editing = False
             self.buttons()
