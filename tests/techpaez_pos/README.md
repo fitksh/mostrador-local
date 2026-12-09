@@ -61,7 +61,7 @@ python -X utf8 -m tests.techpaez_pos.restore
 ```
 
 El ensayo arma el proyecto Compose `mostral-rpi23-qa`:
-- **Componentes:** ARCA con la migración 0037, PostgreSQL 17 y 16, DYS y tres netbooks simuladas con la base SQLite real de Mostral.
+- **Componentes:** ARCA con la migración 0038 (ARCA-71), PostgreSQL 17 y 16, DYS y tres netbooks simuladas con la base SQLite real de Mostral.
 - **Netbooks:** Cristi y Kirchner comparten el cajón 1; Netbook2 usa el cajón 2.
 
 Recorrido:
@@ -75,7 +75,11 @@ Recorrido:
 4. **Pérdida:** se borra el servidor con sus volúmenes.
 5. **Restauración:** ambas copias en bases nuevas.
 6. **Perfiles nuevos:** cada netbook recibe su base local en un perfil nuevo.
-7. **Conciliación** con `mostrador.recovery`: consultar cada operación antes de reenviarla, y después reenviar los pendientes con la cola normal.
+7. **Conciliación** con sesiones nuevas:
+   - se comprueba que el reenvío por la API rechaza lo que ARCA no puede aceptar con esas sesiones;
+   - cada netbook exporta su plan con `export_plan` y una persona lo importa en la consola de ARCA con `import-recovery`, declarando el fondo del turno que falta;
+   - la cola normal recibe el recibo importado de las pendientes;
+   - repetir la importación y el reenvío no agrega nada.
 
 Todo se retira al final.
 
@@ -86,13 +90,19 @@ Todo se retira al final.
 - **Credenciales.**
   - El token de puesto sigue sirviendo si se emitió antes de la copia. Si se renovó después, hay que volver a emitirlo con `renew-station`.
   - Las sesiones de operador abiertas después de la copia quedan inválidas (HTTP 401) y hay que volver a iniciar sesión.
-- **Conciliación.**
-  1. `build_plan(drafts, hora_de_la_copia)` lista lo confirmado después de la copia.
-  2. `missing_shifts` detecta los turnos que faltan.
-  3. `replay` consulta `operations/{id}` y sólo envía lo que falta.
+- **Conciliación.** Después de restaurar, en cada netbook (con Mostral cerrado):
+  1. `export_plan(drafts, hora_de_la_copia)` arma un archivo `mostral-recovery/1` con lo que ARCA confirmó después de la copia y lo que nunca se llegó a enviar.
+  2. En el servidor, una persona autorizada lo importa:
+     ```sh
+     docker compose exec -T arca python -m app.manage_mostral_pos import-recovery /dev/stdin        --by "Nombre de quien autoriza" --note "Copia del 9/12 03:00" --opening-cash TURNO=IMPORTE < plan.json
+     ```
+     `--opening-cash` hace falta sólo para los turnos que no están en la copia; el comando los lista si faltan.
+  3. ARCA aplica cada operación con la identidad y la hora originales, sin exigir una sesión que la cubra, y guarda en `pos_recovery_imports` quién la importó, cuándo, el motivo y la hora de la copia.
+  4. La netbook vuelve a sincronizar con su sesión nueva: recibe el recibo importado de cada pendiente.
 
-  Repetirla no duplica nada (comprobado).
-- **Operaciones de caja.** Apertura, movimientos, arqueos y cierre no quedan guardados en la netbook después de confirmarse. Si un turno se abrió después de la copia, `reopen_shift` lo reabre con su mismo ID y el fondo que declare la persona responsable. Los movimientos y el cierre se vuelven a registrar a mano.
+  Repetir la importación no duplica nada, y una operación con el mismo ID y otros datos se rechaza (comprobado).
+  `build_plan`, `missing_shifts` y `replay` siguen sirviendo para revisar y para el caso simple (turno y sesión anteriores a la copia).
+- **Operaciones de caja.** Apertura, movimientos, arqueos y cierre no quedan guardados en la netbook después de confirmarse. Un turno abierto después de la copia se reabre con su mismo ID, una hora que cubre su primera venta y el fondo que declare la persona responsable. Los movimientos, arqueos y el cierre se vuelven a registrar a mano.
 
 ### Resultado medido
 
@@ -101,7 +111,9 @@ Todo se retira al final.
   - totales, abonos, saldo de Fiados y cantidad de operaciones iguales al origen;
   - 0 duplicados.
 - **Tiempo:** servidor nuevo con ambas copias en 13,8 s; conciliación completa a los 16,5 s de la pérdida (réplica con pocos datos).
-- **Brecha 1:** ARCA exige que la hora de cada operación sea posterior al inicio de la sesión con la que se envía. Una sesión iniciada después de las ventas (perfil reinstalado o sesión iniciada después de la copia) recibe `409 reconciliation_required`.
-- **Brecha 2:** ARCA registra la apertura reconstruida con la hora en que la recibe. Las ventas de un turno abierto después de la copia (en el ensayo, 2 ventas por $1750) quedan guardadas en la netbook pero ARCA las rechaza.
-- **Hasta resolver las brechas,** se pierde temporalmente en ARCA todo lo de turnos o sesiones posteriores a la última copia. Con una copia nocturna y una caída durante el día, eso equivale a la jornada entera. Hace falta una importación de recuperación en ARCA, o un respaldo continuo (WAL) que acorte la ventana.
+- **Con la importación de ARCA-71 (9/12/26):**
+  - también se recuperan las 2 ventas ($1750) del turno abierto después de la copia y todo lo que se reenvía con sesiones nuevas;
+  - quedan 10 ventas por $8150, 2 abonos por $1500, el saldo de Fiados, los 2 turnos y 14 operaciones sin duplicar, iguales al origen más las pendientes;
+  - conciliación completa a los 22,4 s de la pérdida, contando tres importaciones por consola.
+- **Antes de ARCA-71** el reenvío por la API dejaba fuera esas operaciones: exige que la hora de cada una sea posterior al inicio de la sesión, y ARCA registraba la apertura reconstruida con la hora en que la recibía.
 - **DYS:** se pierden los cambios de catálogo posteriores a la copia.

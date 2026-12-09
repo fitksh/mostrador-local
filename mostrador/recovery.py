@@ -18,7 +18,7 @@ from datetime import timezone
 from mostrador.arca import ArcaError, _timestamp
 from mostrador.cash import CASH_SHIFTS
 from mostrador.fiados import CUSTOMERS
-from mostrador.sale_sync import OPERATIONS_PATH, SALES_PATH, _receipt_time, reconciled_sale
+from mostrador.sale_sync import OPERATIONS_PATH, SALES_PATH, _receipt_time, _wire_sale, reconciled_sale
 
 
 def normalize_cutoff(value):
@@ -80,6 +80,40 @@ def build_plan(drafts, cutoff):
         shifts.setdefault(command["shift_id"], registers.get(command["shift_id"]))
     operations.sort(key=lambda op: (op.occurred_at, op.operation_id))
     return RecoveryPlan(cutoff, operations, pending, shifts)
+
+
+PLAN_FORMAT = "mostral-recovery/1"
+
+
+def export_plan(drafts, cutoff, *, include_pending=True):
+    """Plan para la importación de recuperación de ARCA (ARCA-71: `manage_mostral_pos import-recovery`).
+
+    Incluye lo que ARCA confirmó después de la copia y, si se pide, las ventas que nunca llegaron a enviarse,
+    para que no dependan de una sesión que cubra su hora. La netbook las sigue teniendo en su cola: al volver
+    a sincronizar, ARCA responde con el recibo importado y no se duplican.
+    """
+    plan = build_plan(drafts, cutoff)
+    operations = [dict(kind=op.kind, operation_id=op.operation_id, command=op.command) for op in plan.operations]
+    shifts = dict(plan.shifts)
+    if include_pending:
+        with closing(drafts.connect()) as db:
+            pending = db.execute("""
+                SELECT s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
+                       s.station_sale_seq, s.total, s.snapshot, q.command, s.cash_register_id, s.business_date
+                FROM local_sale s JOIN sale_outbox q USING (operation_id)
+                WHERE q.state = 'pending' ORDER BY s.occurred_at, s.station_sale_seq
+            """).fetchall()
+            first = dict(db.execute("SELECT shift_id, min(occurred_at) FROM local_sale GROUP BY shift_id").fetchall())
+        for row in pending:
+            command = json.loads(row[8]) if row[8] is not None else _wire_sale(row[:8])
+            operations.append(dict(kind="sale", operation_id=row[0], command=command))
+            shifts.setdefault(row[3], (row[9], row[10], first[row[3]]))
+    shift_info = {}
+    for shift_id, known in shifts.items():
+        register, business_date, opened = known if known else (None, None, None)
+        shift_info[shift_id] = dict(cash_register_id=register, business_date=business_date,
+                                    opened_at=normalize_cutoff(opened) if opened else None)
+    return dict(format=PLAN_FORMAT, cutoff=plan.cutoff, shifts=shift_info, operations=operations)
 
 
 def missing_shifts(transport, token, plan):

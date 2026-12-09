@@ -53,6 +53,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(plan.pending_sales, 1)
         self.assertEqual(plan.shifts[SHIFT][0], REGISTER)
 
+    def test_export_adds_pending_sales_and_shift_hours_for_the_arca_import(self):
+        first = self.sale("2026-12-09T02:00:00+00:00", "confirmed", "2026-12-09T02:00:01.000000+00:00")
+        late = self.sale("2026-12-09T03:10:00+00:00", "confirmed", "2026-12-09T03:10:01.000000+00:00")
+        pending = self.sale("2026-12-09T03:20:00+00:00", "pending")
+        with closing(self.drafts.connect()) as db, db:  # Nunca reclamada: sin comando guardado.
+            db.execute("UPDATE sale_outbox SET command = NULL, attempts = 0 WHERE operation_id = ?", (pending,))
+        exported = json.loads(json.dumps(recovery.export_plan(self.drafts, CUTOFF)))
+        self.assertEqual(exported["format"], "mostral-recovery/1")
+        self.assertEqual([op["operation_id"] for op in exported["operations"]], [late, pending])
+        self.assertNotIn(first, [op["operation_id"] for op in exported["operations"]])
+        wired = exported["operations"][1]["command"]
+        self.assertEqual((wired["station_sale_seq"], wired["total"], wired["catalog_revision"]), (3, "700.00", "r"))
+        self.assertEqual(exported["shifts"][SHIFT], {"cash_register_id": REGISTER, "business_date": "2026-12-09",
+                                                     "opened_at": "2026-12-09T02:00:00.000000+00:00"})
+        self.assertEqual(recovery.export_plan(self.drafts, CUTOFF, include_pending=False)["operations"][-1]
+                         ["operation_id"], late)
+
     def test_cutoff_requires_a_timezone(self):
         with self.assertRaises(ValueError):
             recovery.normalize_cutoff("2026-12-09T03:00:00")

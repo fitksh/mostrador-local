@@ -2,7 +2,7 @@
 
 Ejecutar desde la raíz de Mostral:
     python -X utf8 -m tests.techpaez_pos.restore
-Variables: RPI23_ARCA_SOURCE (ARCA con migración 0036 o posterior) y RPI23_DYS_SOURCE.
+Variables: RPI23_ARCA_SOURCE (ARCA con migración 0038 o posterior, ARCA-71) y RPI23_DYS_SOURCE.
 Todo es ficticio y descartable; al terminar se retira el proyecto Compose y sus volúmenes.
 """
 
@@ -316,7 +316,6 @@ def main():
             fresh = Netbook(box.name, seed[box.name], target)
             fresh.seq = box.seq
             boxes.append(fresh)
-        originals = (cristi, kirchner, netbook2)
         cristi, kirchner, netbook2 = boxes
 
         # 9. Conciliación por operación.
@@ -331,61 +330,79 @@ def main():
         except ArcaError as error:
             check("Venta de un turno faltante no se acepta sin reabrirlo", error.status in (404, 409, 422),
                   f"HTTP {error.status} {error.code}")
-        first = plans["Netbook2"].shifts[shift2][2]
-        reopened = recovery.reopen_shift(
-            netbook2.client, netbook2.session.token, shift_id=shift2, station_id=str(netbook2.info.station_id),
-            operator_id=str(netbook2.info.operator_id), cash_register_id=str(netbook2.info.cash_register_id),
-            opening_cash=Decimal(500), occurred_at=datetime.fromisoformat(first) - timedelta(seconds=1))
-        check("Turno faltante reabierto con su mismo ID", reopened.get("resource_id") == shift2, str(reopened))
         try:
             recovery.replay(cristi.client, cristi.session.token, plans["Cristi"])
             check("Reenvío con una sesión iniciada después de las ventas rechazado", False)
         except ArcaError as error:
             check("Reenvío con una sesión iniciada después de las ventas rechazado",
                   (error.status, error.code) == (409, "reconciliation_required"), f"HTTP {error.status} {error.code}")
-        # Mostral conserva la sesión del operador mientras está abierto. Si esa sesión es anterior a la copia,
-        # existe en la base restaurada y cubre la hora de cada venta.
-        for fresh, original in zip(boxes, originals):
-            fresh.session = original.session
-        try:
-            recovery.replay(netbook2.client, netbook2.session.token, plans["Netbook2"])
-            check("Ventas del turno reabierto rechazadas: ARCA lo abre con la hora actual", False)
-        except ArcaError as error:
-            check("Ventas del turno reabierto rechazadas: ARCA lo abre con la hora actual",
-                  (error.status, error.code) == (409, "reconciliation_required"), f"HTTP {error.status} {error.code}")
-        recoverable = (cristi, kirchner)
-        results = {box.name: recovery.replay(box.client, box.session.token, plans[box.name]) for box in recoverable}
-        print("Reenvío:", results, flush=True)
-        check("Ventas y abono confirmados después de la copia recuperados",
-              results == {"Cristi": {"present": 0, "restored": 3}, "Kirchner": {"present": 0, "restored": 1}})
-        resent = {box.name: box.sync() for box in recoverable}
-        check("Pendientes reenviados por la cola normal", resent == {"Cristi": 1, "Kirchner": 1}, str(resent))
+
+        # ARCA-71: cada netbook exporta su plan y una persona lo importa en la consola del servidor, con la
+        # identidad y la hora originales. El turno que falta se reabre con el fondo que ella declara.
+        def import_recovery(box, *opening_cash):
+            plan = json.dumps(recovery.export_plan(box.drafts, cutoff))
+            target = f"/tmp/recuperacion-{box.name.lower()}.json"
+            compose("exec", "-T", "arca-nueva", "sh", "-c", f"cat > {target}", input_text=plan)
+            args = [f"--opening-cash={item}" for item in opening_cash]
+            return compose("exec", "-T", "arca-nueva", "python", "-m", "app.manage_mostral_pos", "import-recovery",
+                           target, "--by", "Encargada QA RPI-23", "--note", "Copia restaurada en el ensayo ARCA-71",
+                           *args).strip()
+
+        failed = subprocess.run([*PROJECT, "--profile", "restaurado", "exec", "-T", "arca-nueva", "sh", "-c",
+                                 "python -m app.manage_mostral_pos import-recovery /dev/stdin --by QA --note prueba"],
+                                cwd=ROOT, input=json.dumps(recovery.export_plan(netbook2.drafts, cutoff)),
+                                capture_output=True, text=True, encoding="utf-8")
+        check("Importación sin fondo declarado para el turno faltante rechazada",
+              failed.returncode == 1 and shift2 in failed.stderr, failed.stderr.strip()[-200:])
+        imports = {"Netbook2": import_recovery(netbook2, f"{shift2}=500"),
+                   "Cristi": import_recovery(cristi), "Kirchner": import_recovery(kirchner)}
+        for name, output in imports.items():
+            print(f"Importación {name}:", output, flush=True)
+        check("Importación con sesiones nuevas: turno reabierto, ventas, abono y pendientes", imports == {
+            "Netbook2": "Recuperación: 1 turnos reabiertos, 2 operaciones importadas, 0 ya estaban en ARCA.",
+            "Cristi": "Recuperación: 0 turnos reabiertos, 4 operaciones importadas, 0 ya estaban en ARCA.",
+            "Kirchner": "Recuperación: 0 turnos reabiertos, 2 operaciones importadas, 0 ya estaban en ARCA."},
+              str(imports))
+        resent = {box.name: box.sync() for box in boxes}
+        check("La cola normal recibe el recibo importado de las pendientes",
+              resent == {"Cristi": 1, "Kirchner": 1, "Netbook2": 0}, str(resent))
         reconciled_seconds = time.monotonic() - crash
 
         # 10. Repetir todo no duplica nada.
-        again = {box.name: recovery.replay(box.client, box.session.token, plans[box.name]) for box in recoverable}
-        check("Segunda conciliación sin envíos nuevos", all(r["restored"] == 0 for r in again.values()), str(again))
+        again = {"Cristi": import_recovery(cristi), "Kirchner": import_recovery(kirchner),
+                 "Netbook2": import_recovery(netbook2)}
+        check("Segunda importación sin operaciones nuevas", all(" 0 operaciones importadas" in out
+              and " 0 turnos" in out for out in again.values()), str(again))
+        replayed = {box.name: recovery.replay(box.client, box.session.token, plans[box.name]) for box in boxes}
+        check("Reenvío por la API con sesión nueva: todo presente, sin envíos",
+              all(r["restored"] == 0 for r in replayed.values()), str(replayed))
         final = central_state("arca-db-nueva")
         print("Restaurado y conciliado:", final, flush=True)
-        blocked = Decimal("1750.00")
-        check("Ventas y total igual al origen más pendientes, menos el turno reabierto",
-              final["sales"] == f"{expected_sales - 2}|{expected_total - blocked:.2f}", final["sales"])
+        check("Ventas y total iguales al origen más las pendientes",
+              final["sales"] == f"{expected_sales}|{expected_total:.2f}", final["sales"])
         check("Abonos iguales al origen", final["payments"] == before_crash["payments"], final["payments"])
         check("Saldo de Fiados igual al origen", final["balance"] == before_crash["balance"], final["balance"])
         check("Sin operaciones duplicadas", len(set(final["operations"].split("|"))) == 1, final["operations"])
         check("Turnos iguales al origen", final["shifts"] == before_crash["shifts"], final["shifts"])
+        check("Fondo del turno reabierto igual al declarado",
+              psql("arca-db-nueva", f"SELECT opening_cash FROM pos_cash_shifts WHERE id = '{shift2}'") == "500.00")
+        check("Turno reabierto con hora anterior a su primera venta",
+              psql("arca-db-nueva", f"SELECT bool_and(c.opened_at <= o.occurred_at) FROM pos_cash_shifts c "
+                                    f"JOIN pos_sales s ON s.shift_id = c.id JOIN pos_operations o ON o.id = s.id "
+                                    f"WHERE c.id = '{shift2}'") == "t")
+        audit = psql("arca-db-nueva", "SELECT kind || ':' || count(*) FROM pos_recovery_imports "
+                     "WHERE imported_by = 'Encargada QA RPI-23' GROUP BY kind ORDER BY kind")
+        check("Auditoría de cada importación", audit.split() == ["credit_payment:1", "open_shift:1", "sale:7"], audit)
         check("Las dos ventas pendientes quedaron en ARCA",
               psql("arca-db-nueva", f"SELECT count(*) FROM pos_sales WHERE id IN "
                                     f"('{pending_cristi}', '{pending_kirchner}')") == "2")
-        check("Netbooks recuperables sin cola pendiente", all(box.pending() == 0 for box in recoverable))
-        check("Las ventas bloqueadas siguen guardadas en Netbook2",
-              len(recovery.build_plan(netbook2.drafts, cutoff).operations) == 2)
+        check("Netbooks sin cola pendiente", all(box.pending() == 0 for box in boxes))
         lost_catalog = psql("dys-db-nueva", "SELECT retail_price FROM catalog_product WHERE barcode = '00990001'")
         print(f"\nMedición: pg_dump {dump_seconds:.1f} s; servidor nuevo con ambas copias {restored_seconds:.1f} s; "
               f"conciliación {reconciled_seconds:.1f} s desde la pérdida.", flush=True)
-        print("Pérdida en ARCA: 0 ventas y 0 abonos de turnos y sesiones anteriores a la copia. Quedan sin reenviar, "
-              "guardadas en la netbook, 2 ventas ($1750) del turno abierto después de la copia. Requiere a una "
-              "persona: fondo de apertura, movimientos, arqueos y cierre posteriores a la copia.", flush=True)
+        print("Pérdida en ARCA: 0 ventas y 0 abonos, también los del turno abierto después de la copia y los "
+              "reenviados con una sesión nueva. Requiere a una persona: declarar el fondo del turno reabierto y "
+              "volver a cargar movimientos, arqueos y cierres posteriores a la copia.", flush=True)
         print(f"Pérdida en DYS: cambios de catálogo posteriores a la copia (precio de prueba volvió a {lost_catalog}).",
               flush=True)
     finally:
