@@ -70,6 +70,30 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(recovery.export_plan(self.drafts, CUTOFF, include_pending=False)["operations"][-1]
                          ["operation_id"], late)
 
+    def test_export_includes_sale_that_confirms_between_its_queries(self):
+        pending = self.sale("2026-12-09T03:20:00+00:00", "pending")
+        connect = self.drafts.connect
+        with closing(connect()) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        with closing(connect()) as writer, writer:
+            switched = False
+
+            def observe(reader):
+                def transition(sql):
+                    nonlocal switched
+                    if not switched and "state = 'pending'" in sql:
+                        switched = True
+                        writer.execute("UPDATE sale_outbox SET state = 'confirmed', received_at = ? WHERE operation_id = ?",
+                                       ("2026-12-09T03:20:01.000000+00:00", pending))
+                        writer.commit()
+                reader.set_trace_callback(transition)
+                return reader
+
+            self.drafts.connect = lambda: observe(connect())
+            exported = recovery.export_plan(self.drafts, CUTOFF)
+        self.assertTrue(switched)
+        self.assertEqual([op["operation_id"] for op in exported["operations"]], [pending])
+
     def test_cutoff_requires_a_timezone(self):
         with self.assertRaises(ValueError):
             recovery.normalize_cutoff("2026-12-09T03:00:00")
