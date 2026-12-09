@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from mostrador.branding import APP_EXE, LEGACY_EXE
 from mostrador.catalog import Catalog, CatalogError
-from mostrador.updates import INSTALL_MODE, Release, UpdateError, version_key
+from mostrador.update_log import describe, record
+from mostrador.updates import INSTALL_MODE, Release, UpdateError, prepared_path, version_key
 from mostrador.windows_process import start_external_process
 
 
@@ -107,7 +108,8 @@ def launch_update(root: Path, catalog: Catalog, directory: Path, release: Releas
 
     if release.install_mode != INSTALL_MODE or version_key(release.version) <= version_key(version):
         raise UpdateError("El paquete no admite la instalación desde Mostral.")
-    path = directory / "preparadas" / release.sha256 / release.filename
+    path = prepared_path(directory, release)
+    record(directory, f"instalación {version} -> {release.version}: verificando {path}")
     # Read sharing prevents writes or replacement until Windows opens the verified file.
     try:
         handle = open_windows_file(path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)
@@ -117,6 +119,7 @@ def launch_update(root: Path, catalog: Catalog, directory: Path, release: Releas
             close_handle(handle)
             raise
     except OSError as exc:
+        record(directory, f"instalación {release.version}: no se pudo abrir el instalador: {describe(exc)}")
         raise UpdateError("No se pudo abrir el instalador preparado. Volvé a descargarlo.") from exc
     with os.fdopen(descriptor, "rb") as binary:
         try:
@@ -126,6 +129,7 @@ def launch_update(root: Path, catalog: Catalog, directory: Path, release: Releas
         except OSError as exc:
             raise UpdateError("No se pudo leer el instalador preparado. Volvé a descargarlo.") from exc
         if not matches:
+            record(directory, f"instalación {release.version}: el instalador cambió desde la descarga")
             raise UpdateError("El instalador cambió desde la descarga. Volvé a descargarlo.")
 
         try:
@@ -134,9 +138,16 @@ def launch_update(root: Path, catalog: Catalog, directory: Path, release: Releas
             backup = Path(mkdtemp(prefix=f"{version}-a-{release.version}-", dir=backups))
             catalog.backup(backup / "catalogo.sqlite3", verify=True)
         except (CatalogError, OSError, sqlite3.Error) as exc:
+            record(directory, f"instalación {release.version}: respaldo del catálogo fallido: {describe(exc)}")
             raise UpdateError("No se pudo verificar el respaldo del catálogo.") from exc
+        record(directory, f"instalación {release.version}: respaldo verificado en {backup}")
 
         try:
             handoff(root, path)
         except OSError as exc:
+            record(directory, f"instalación {release.version}: el instalador no inició: {describe(exc)}")
             raise UpdateError("No se pudo iniciar el instalador.") from exc
+        except UpdateError as exc:
+            record(directory, f"instalación {release.version}: {exc}")
+            raise
+        record(directory, f"instalación {release.version}: instalador iniciado; Mostral se cierra para actualizar")

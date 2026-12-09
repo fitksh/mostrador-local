@@ -21,6 +21,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from mostrador.branding import APP_NAME
+from mostrador.update_log import describe, record
 
 CONFIG_NAME = "canal.json"
 CA_NAME = "canal-ca.crt"
@@ -38,11 +39,19 @@ INSTALL_MODE = "mostrador-nsis-v1"
 BLOCK_SIZE = 256 * 1024
 # El prefijo de firma es parte del protocolo de los clientes ya instalados.
 SIGNATURE_CONTEXT = b"Mostrador Local Windows update v1\x00"
+# Carpeta corta por instalador: la huella completa se sigue verificando, pero la ruta
+# no debe acercarse al límite MAX_PATH de Windows en perfiles con rutas largas.
+PREPARED_DIR = "preparadas"
+PREPARED_ID_LENGTH = 16
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 
 
 class UpdateError(ValueError):
     """Error en el canal o en el instalador recibido."""
+
+
+def prepared_path(directory: Path, release: "Release") -> Path:
+    return directory / PREPARED_DIR / release.sha256[:PREPARED_ID_LENGTH] / release.filename
 
 
 def version_key(value: str) -> tuple[int, int, int]:
@@ -232,12 +241,14 @@ class UpdateChannel:
                 break
             except (OSError, HTTPException) as exc:
                 if attempt == 1:
+                    record(self.directory, f"consulta fallida: {type(exc).__name__}: {exc}")
                     raise UpdateError("No se pudo consultar el canal de actualizaciones.") from exc
         release = self.verify_index(data)
         version = version_key(release.version)
         if previous and (version < version_key(previous.version) or (
             version == version_key(previous.version) and release != previous
         )):
+            record(self.directory, f"canal rechazado: ofrece {release.version} y antes ofrecía {previous.version}")
             raise UpdateError("El canal devolvió una versión anterior o cambió un lanzamiento publicado.")
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -246,18 +257,30 @@ class UpdateChannel:
         except OSError:
             # The authenticated response is usable even when Windows cannot save the cache.
             pass
-        return release if version > self.current_version else None
+        installed = ".".join(map(str, self.current_version))
+        if version > self.current_version:
+            record(self.directory, f"consulta: instalada {installed}, disponible {release.version}")
+            return release
+        record(self.directory, f"consulta: instalada {installed}, al día ({release.version} en el canal)")
+        return None
 
     def download(self, release: Release, progress) -> Path:
         if version_key(release.version) <= self.current_version:
             raise UpdateError("Solo se puede preparar una versión superior a la instalada.")
-        folder = self.directory / "preparadas" / release.sha256
-        folder.mkdir(parents=True, exist_ok=True)
-        destination = folder / release.filename
+        destination = prepared_path(self.directory, release)
+        folder = destination.parent
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            record(self.directory, f"descarga {release.version}: no se pudo crear {folder}: {describe(exc)}")
+            raise UpdateError("No se pudo preparar la carpeta del instalador.") from exc
         if release.matches(destination):
+            record(self.directory, f"descarga {release.version}: ya estaba preparada y verificada")
             return destination
         if shutil.disk_usage(folder).free < release.size:
+            record(self.directory, f"descarga {release.version}: sin espacio para {release.size} bytes")
             raise UpdateError("No hay espacio suficiente para descargar el instalador.")
+        record(self.directory, f"descarga {release.version}: inicio, {release.size} bytes en {destination}")
 
         received = 0
         checksum = hashlib.sha256()
@@ -269,7 +292,11 @@ class UpdateChannel:
                     received += len(block)
                     progress(received, release.size)
                 if received != release.size or checksum.hexdigest() != release.sha256:
+                    record(self.directory, f"descarga {release.version}: {received} bytes recibidos, "
+                                           "tamaño o huella distintos del manifiesto")
                     raise UpdateError("El tamaño o la huella del instalador no coincide con el manifiesto.")
         except (OSError, HTTPException) as exc:
+            record(self.directory, f"descarga {release.version}: fallida tras {received} bytes: {describe(exc)}")
             raise UpdateError("No se pudo guardar el instalador completo.") from exc
+        record(self.directory, f"descarga {release.version}: verificada SHA-256 {release.sha256}")
         return destination
