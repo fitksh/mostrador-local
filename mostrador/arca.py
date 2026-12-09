@@ -206,7 +206,7 @@ class ArcaClient:
                             max_response=MAX_PDF_RESPONSE, pdf=True)
 
     def request(self, method, path, expected, *, body=None, operator_token=None, errors=None,
-                error_details=False, max_response=MAX_RESPONSE, pdf=False):
+                error_details=False, max_response=MAX_RESPONSE, pdf=False, allow_null=False):
         url = urlsplit(self.station.origin)
         headers = {"Accept": "application/pdf" if pdf else "application/json"}
         if path.startswith(POS_PREFIX):
@@ -234,7 +234,8 @@ class ArcaClient:
                 try:
                     conn.request(method, path, body=payload, headers=headers)
                     with conn.getresponse() as response:
-                        result = self._read_response(response, expected, errors, error_details, max_response, pdf)
+                        result = self._read_response(response, expected, errors, error_details, max_response, pdf,
+                                                     allow_null=allow_null)
                 finally:
                     deadline.cancel()
                 if expired.is_set():
@@ -253,7 +254,8 @@ class ArcaClient:
             raise
 
     @staticmethod
-    def _read_response(response, expected, errors=None, error_details=False, max_response=MAX_RESPONSE, pdf=False):
+    def _read_response(response, expected, errors=None, error_details=False, max_response=MAX_RESPONSE, pdf=False,
+                       *, allow_null=False):
         statuses = (expected,) if isinstance(expected, int) else expected
         if response.status not in statuses:
             if errors and response.status in errors:
@@ -285,10 +287,10 @@ class ArcaClient:
             if content_type != "application/pdf" or len(data) > max_response or not data.startswith(b"%PDF-"):
                 raise ArcaError(ArcaProblem.RESPONSE)
             return data
-        return ArcaClient._read_json(response, max_response)
+        return ArcaClient._read_json(response, max_response, allow_null=allow_null)
 
     @staticmethod
-    def _read_json(response, max_response=MAX_RESPONSE):
+    def _read_json(response, max_response=MAX_RESPONSE, *, allow_null=False):
         if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise ArcaError(ArcaProblem.RESPONSE)
         try:
@@ -296,6 +298,8 @@ class ArcaClient:
             if len(data) > max_response:
                 raise ValueError
             result = json.loads(data)
+            if allow_null and result is None:
+                return None
             if not isinstance(result, dict):
                 raise ValueError
             return result

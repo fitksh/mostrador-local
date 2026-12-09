@@ -5,6 +5,7 @@ import tkinter as tk
 from datetime import datetime, timezone
 from queue import Empty, SimpleQueue
 from threading import Thread
+from time import monotonic
 from tkinter import messagebox, ttk
 
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
@@ -23,10 +24,11 @@ from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
 
 CHECK_INTERVAL_MS = 30_000
 SALES_INTERVAL_MS = 1500
+CATALOG_CHECK_SECONDS = 5
 
 
 class ArcaPanel(ttk.Frame):
-    def __init__(self, parent, profile_directory, *, store=None, outbox=None):
+    def __init__(self, parent, profile_directory, *, store=None, outbox=None, catalog_reporter=None):
         super().__init__(parent)
         self.store = StationStore() if store is None else store
         self.ca_path = profile_directory / ARCA_CA_FILENAME
@@ -41,6 +43,10 @@ class ArcaPanel(ttk.Frame):
         self.session_notice = "Sin sesión"
         self.job = self.poll_timer = self.check_timer = None
         self.outbox = outbox
+        self.catalog_reporter = catalog_reporter
+        self.catalog_report_job = None
+        self.next_catalog_check = 0
+        self.catalog_report_notice = ""
         self.sales_timer = None
         self.dialog = None
         self.fiados = None
@@ -225,6 +231,7 @@ class ArcaPanel(ttk.Frame):
     def scheduled_sales(self):
         self.refresh_sales_status()
         session, client = self.online_session, self.client
+        self.check_catalog_report(client, session)
         if (self.job is None and not self.editing and self.outbox is not None and client is not None
                 and session is not None and "sell" in session.info.permissions):
             try:
@@ -240,6 +247,38 @@ class ArcaPanel(ttk.Frame):
         if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
             self.connection_lost(problem)
         self.refresh_sales_status()
+
+    def check_catalog_report(self, client, session):
+        if self.catalog_reporter is None:
+            return
+        if self.catalog_report_job is not None:
+            try:
+                station, problem = self.catalog_report_job.get_nowait()
+            except Empty:
+                return
+            self.catalog_report_job = None
+            if session is not None and station == session.info.station_id:
+                self.catalog_report_notice = (f"\nRevisión de catálogo pendiente de informar. {problem.value}"
+                                              if problem else "")
+                self.render()
+        if (client is None or session is None or self.logout_pending or "sell" not in session.info.permissions
+                or monotonic() < self.next_catalog_check):
+            return
+        result = self.catalog_report_job = SimpleQueue()
+        self.next_catalog_check = monotonic() + CATALOG_CHECK_SECONDS
+
+        def send():
+            problem = None
+            try:
+                self.catalog_reporter.send(client, session)
+            except ArcaError as error:
+                problem = error.problem
+            except (sqlite3.Error, ValueError):
+                problem = ArcaProblem.RESPONSE
+            finally:
+                result.put((session.info.station_id, problem))
+
+        Thread(target=send, name="mostral-catalogo-arca", daemon=True).start()
 
     def open_controls(self):
         if self.dialog is not None and self.dialog.winfo_exists():
@@ -356,6 +395,7 @@ class ArcaPanel(ttk.Frame):
 
     def clear_session(self, notice):
         self.session = None
+        self.catalog_report_notice = ""
         self.session_notice = notice
         self.selected_shift_id = None
         self.verified = self.logout_pending = self.offline = False
@@ -478,7 +518,7 @@ class ArcaPanel(ttk.Frame):
             detail += f"Vencimiento de sesión: {session.info.expires_at.astimezone():%d/%m/%Y %H:%M}\n"
         if shift:
             detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone():%d/%m/%Y %H:%M}\n"
-        self.detail.set(detail + self.summary.get())
+        self.detail.set(detail + self.summary.get() + self.catalog_report_notice)
         if self.fiados is not None:
             self.fiados.render()
         if self.cash_window is not None and self.cash_window.state() != "withdrawn":

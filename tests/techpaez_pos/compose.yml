@@ -13,7 +13,7 @@ services:
     tmpfs: [/var/lib/postgresql/data]
     networks: [fixture]
   arca:
-    image: arca-dys-arca61-full-test:latest
+    image: ${MOST26_ARCA_IMAGE:-arca-dys-arca61-full-test:latest}
     command: [sh, -c, "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
     environment:
       ENV: test
@@ -54,6 +54,7 @@ services:
       PUBLIC_BASE_URL: http://127.0.0.1:18827
       ORDER_ALLOW_LOCAL_URLS: "1"
       DYS_MOSTRADOR_TOKEN_FILE: /tmp/most26-read.sha256
+      DYS_ARCA_PRICE_TOKEN_FILE: /tmp/most27-price.sha256
       POSTGRES_DB: dys_most26
       POSTGRES_USER: dys_qa
       POSTGRES_PASSWORD: ficticio-dys26

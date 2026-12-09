@@ -1,5 +1,6 @@
 """Preparación local de etiquetas de góndola."""
 
+import json
 import sqlite3
 import tkinter as tk
 from datetime import datetime
@@ -13,6 +14,14 @@ from PIL import Image, ImageTk
 from mostrador.catalog import CatalogError, format_price
 from mostrador.label_art import DEFAULT_HEIGHT_MM, DEFAULT_WIDTH_MM, export_label_bundle, render_label, validate_roll
 from mostrador.windows_print import print_label_batch
+
+
+def label_station_config(path: Path) -> bool:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("encargado") is True
 
 
 class LabelWindow(tk.Toplevel):
@@ -92,7 +101,7 @@ class LabelWindow(tk.Toplevel):
         self.quantity.bind("<Return>", self.save_copies)
         self.save_button = ttk.Button(quantity, text="Agregar al lote", command=self.save_copies)
         self.save_button.pack(side="left")
-        self.remove_button = ttk.Button(quantity, text="Quitar del lote", command=lambda: self.change_copies(0))
+        self.remove_button = ttk.Button(quantity, text="Quitar del lote", command=self.remove_or_resolve)
         self.remove_button.pack(side="left", padx=(6, 0))
 
         pane = ttk.Frame(frame, padding=(6, 0, 0, 0))
@@ -178,7 +187,8 @@ class LabelWindow(tk.Toplevel):
         self.batch = {str(row["id"]): row for row in self.catalog.labels() if row["copies"] > 0}
         self.notebook.tab(self.batch_tab, text=f"Por imprimir ({len(self.batch)})")
         self.update_table(self.batch_table, {
-            item: (row["name"], format_price(row["price_ars"]), row["copies"]) for item, row in self.batch.items()
+            item: (row["name"], format_price(row["price_ars"]), "Revisar" if row["batch_id"] else row["copies"])
+            for item, row in self.batch.items()
         })
         if self.batch:
             self.batch_empty.grid_remove()
@@ -245,14 +255,18 @@ class LabelWindow(tk.Toplevel):
     def update_actions(self):
         idle = self.print_job is None
         row = self.selected_row()
-        pending = row is not None and str(row["id"]) in self.batch
-        may_edit = idle and row is not None and (pending or row["price_ars"] is not None)
+        pending = self.batch.get(str(row["id"])) if row is not None else None
+        uncertain = pending is not None and pending["batch_id"] is not None
+        enabled = self.catalog.labels_enabled()
+        may_edit = idle and enabled and row is not None and not uncertain and (pending or row["price_ars"] is not None)
         self.quantity.configure(state="normal" if may_edit else "disabled")
         self.save_button.configure(state="normal" if may_edit else "disabled")
-        self.remove_button.configure(state="normal" if idle and pending else "disabled")
+        self.remove_button.configure(text="Revisar envío…" if uncertain else "Quitar del lote",
+                                     state="normal" if idle and pending else "disabled")
         self.connection_selector.configure(state="readonly" if idle else "disabled")
-        self.print_button.configure(state="normal" if idle and self.batch else "disabled")
-        self.export_button.configure(state="normal" if idle and self.batch else "disabled")
+        ready = idle and any(row["batch_id"] is None for row in self.batch.values())
+        self.print_button.configure(state="normal" if ready else "disabled")
+        self.export_button.configure(state="normal" if ready else "disabled")
 
     def dimensions(self):
         try:
@@ -281,7 +295,9 @@ class LabelWindow(tk.Toplevel):
         self.image = ImageTk.PhotoImage(image, master=self)
         self.canvas.create_image(width // 2, height // 2, image=self.image)
         pending = self.batch.get(str(row["id"]))
-        if row["price_ars"] is None:
+        if pending is not None and pending["batch_id"] is not None:
+            status = "Revisá las etiquetas que salieron antes de volver a enviarlas."
+        elif row["price_ars"] is None:
             status = "Precio pendiente."
             if pending is not None:
                 status += " Quitá este producto del lote antes de imprimir."
@@ -316,12 +332,35 @@ class LabelWindow(tk.Toplevel):
             if self.on_queue_changed is not None:
                 self.on_queue_changed()
 
+    def remove_or_resolve(self):
+        row = self.selected_row()
+        pending = self.batch.get(str(row["id"])) if row is not None else None
+        if pending is None or self.print_job is not None:
+            return
+        if pending["batch_id"] is None:
+            self.change_copies(0)
+            return
+        reprint = messagebox.askyesnocancel(
+            "Revisar envío de etiquetas",
+            "¿Quedaron etiquetas sin imprimir?\n\nSí: volver a habilitar el renglón y ajustar las copias."
+            "\nNo: retirar el renglón del lote.", default=messagebox.CANCEL, parent=self,
+        )
+        if reprint is None:
+            return
+        try:
+            self.catalog.resolve_label(pending["id"], pending["batch_id"], reprint=reprint)
+        except (CatalogError, sqlite3.Error) as exc:
+            messagebox.showerror("Revisar envío de etiquetas", str(exc), parent=self)
+        self.refresh()
+        if self.on_queue_changed is not None:
+            self.on_queue_changed()
+
     def saved_batch(self):
         if self.editor_target is not None and self.copies.get() != str(self.editor_target[1] or 1):
             raise CatalogError("Guardá la cantidad editada antes de continuar.")
         size = self.dimensions()
         self.refresh()
-        return tuple(self.batch.values()), size
+        return tuple(row for row in self.batch.values() if row["batch_id"] is None), size
 
     def export_bundle(self):
         title = "Exportar etiquetas"
@@ -332,7 +371,7 @@ class LabelWindow(tk.Toplevel):
             return
         selected = filedialog.asksaveasfilename(parent=self, title="Guardar lote de etiquetas", defaultextension=".zip",
             initialfile=f"etiquetas-{datetime.now():%Y%m%d-%H%M%S}.zip", filetypes=[("Lote ZIP", "*.zip")])
-        if selected:
+        if selected and rows:
             try:
                 export_label_bundle(Path(selected), rows, *size)
             except (OSError, CatalogError) as exc:
@@ -355,6 +394,9 @@ class LabelWindow(tk.Toplevel):
         if not rows:
             self.refresh()
             return
+        if any(row["price_ars"] is None for row in rows):
+            messagebox.showerror("Imprimir etiquetas", "Quitá del lote los productos con precio pendiente.", parent=self)
+            return
         connection = self.print_connection.get()
         width, height = dimensions
         self.notebook.select(self.batch_tab)
@@ -363,6 +405,12 @@ class LabelWindow(tk.Toplevel):
             default=messagebox.CANCEL, parent=self):
             return
 
+        try:
+            batch_id = self.catalog.claim_labels(rows)
+        except (CatalogError, sqlite3.Error) as exc:
+            self.refresh()
+            messagebox.showerror("Imprimir etiquetas", str(exc), parent=self)
+            return
         result = self.print_job = SimpleQueue()
         self.update_actions()
         self.print_status.configure(text=f"Enviando el lote por {connection}…")
@@ -370,6 +418,7 @@ class LabelWindow(tk.Toplevel):
         def worker():
             try:
                 receipt = print_label_batch(rows, *dimensions, connection=connection)
+                self.catalog.finish_labels(batch_id)
             except Exception as exc:
                 result.put((None, str(exc)))
             else:
@@ -385,9 +434,11 @@ class LabelWindow(tk.Toplevel):
             self.after(100, self.poll_print)
             return
         self.print_job = None
-        self.update_actions()
+        self.refresh()
+        if self.on_queue_changed is not None:
+            self.on_queue_changed()
         if error is not None:
-            self.print_status.configure(text="No se completó el envío del lote.")
+            self.print_status.configure(text="Envío sin confirmar. Revisá las etiquetas antes de repetirlo.")
             messagebox.showerror("Imprimir etiquetas", error, parent=self)
         elif receipt.job_ids:
             if receipt.copies == 1:

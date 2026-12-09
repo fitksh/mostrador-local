@@ -94,6 +94,10 @@ En un perfil de prueba de TechPaez, usá `{"modo":"simulador"}` en `balanza.json
 
 ## Etiquetas de góndola
 
+Para el catálogo de venta, elegí un solo puesto de góndola por local. En ese perfil guardá `{"encargado":true}` en `etiquetas.json`, junto a la carpeta `datos` de `%LOCALAPPDATA%\Mostral` (o `%LOCALAPPDATA%\Mostrador Local` si usa el perfil anterior). Reiniciá Mostral. Los puestos sin ese archivo válido actualizan y usan los mismos precios. La preparación y el envío de etiquetas quedan en el puesto elegido. Si cambiás de encargado, resolvé el lote del puesto anterior y quitá su archivo antes de habilitar el nuevo.
+
+El catálogo de venta se verifica al abrir Mostral, cada diez minutos y con **Actualizar catálogo**. La revisión confirmada cambia el precio de los renglones que se agregan desde entonces. Las ventas cerradas y los renglones guardados en pedidos abiertos o pausados conservan el precio acordado. Con una sesión de venta en ARCA, Mostral informa la revisión instalada y los pendientes de ventas y etiquetas. Si falla DYS, Mostral mantiene la copia local y muestra el estado de la conexión.
+
 Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.
 
 En **Etiquetas**, **Buscar productos** consulta el catálogo por nombre, presentación, PLU o código de barras y permite agregar copias al lote. **Por imprimir** lista solo los productos con copias guardadas. Ahí podés ajustar cantidades o quitar un producto del lote. La primera importación queda como base y las siguientes agregan altas y cambios de nombre, unidad, precio o PLU, con las cantidades ya elegidas.
@@ -103,7 +107,7 @@ La vista previa, la impresión y los PNG usan la misma plantilla a 203 dpi. Eleg
 - **USB** requiere un cable de datos y el controlador de impresión de Windows. Mostral envía cada copia como un trabajo separado a la cola de Windows y muestra los números de trabajo.
 - **Bluetooth** requiere emparejar antes una NIIMBOT B3S_P en Windows. Desconectá el cable y la sesión del celular. Con un rollo con huecos, Mostral envía y confirma una copia a la vez directamente con la impresora.
 
-Usá **Imprimir etiquetas** para ambas conexiones. Comprobá la salida en papel antes de reenviar o desmarcar productos. El lote sigue disponible en Mostral después de imprimir.
+Usá **Imprimir etiquetas** para ambas conexiones. Cuando se completa el envío, las fichas enviadas salen de **Por imprimir**. Si Mostral se cierra durante el envío o la impresora devuelve un error, seleccioná cada renglón marcado **Revisar** y comprobá qué salió antes de habilitar las copias faltantes. Para una reimpresión intencional, agregá la ficha al lote otra vez.
 
 **Exportar ZIP** guarda un PNG por ficha y un `lote.csv` con las copias y la revisión. Las pruebas físicas se registran en [MOST-4](https://lific.dulceysalado.ar/MOST/issues/MOST-4).
 

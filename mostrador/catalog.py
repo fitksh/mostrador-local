@@ -10,9 +10,10 @@ import struct
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 
 LEGACY_SCHEMA = 1
@@ -20,7 +21,7 @@ SALES_SCHEMA = 2
 SALES_PROFILE = "venta"
 LEGACY_PROFILE = "aura-local"
 TEST_PROFILE = "aura-dulce-y-salado"
-DATABASE_VERSION = 4
+DATABASE_VERSION = 5
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_THUMBNAIL_BYTES = 96 * 1024
 LABEL_FIELDS = ("name", "sale_unit", "price_ars", "plu")
@@ -71,8 +72,9 @@ class Snapshot:
 
 
 class Catalog:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, label_station: bool = True):
         self.path = path
+        self.label_station = label_station
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -144,6 +146,19 @@ class Catalog:
                         product_id INTEGER NOT NULL
                     )
                 """)
+            if version < 5:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS catalog_application (
+                        slot INTEGER PRIMARY KEY CHECK (slot = 1), applied_at TEXT NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS label_dispatch (
+                        product_id INTEGER PRIMARY KEY, batch_id TEXT NOT NULL
+                    )
+                """)
+                current = self._read_revision(db, DATABASE_VERSION)
+                self._record_application(db, current, previous=None)
                 db.execute(f"PRAGMA user_version = {DATABASE_VERSION}")
 
     def _migration_backup(self, suffix: str, *, verify: bool = False) -> None:
@@ -162,6 +177,37 @@ class Catalog:
     def revision(self) -> Revision | None:
         with closing(self.connect()) as db:
             return self._read_revision(db, DATABASE_VERSION)
+
+    def _labels_enabled(self, db) -> bool:
+        if self.label_station:
+            return True
+        revision = self._read_revision(db, DATABASE_VERSION)
+        return revision is not None and not revision.is_sales
+
+    def labels_enabled(self) -> bool:
+        with closing(self.connect()) as db:
+            return self._labels_enabled(db)
+
+    def applied_status(self):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute("""
+                SELECT r.revision, a.applied_at FROM revision r JOIN catalog_application a USING (slot)
+                WHERE r.schema_version = ?
+            """, (SALES_SCHEMA,)).fetchone()
+            pending = db.execute("""
+                SELECT coalesce(sum(q.copies), 0) FROM label_queue q JOIN product p ON p.id = q.product_id
+                WHERE q.copies > 0 AND p.active = 1
+            """).fetchone()[0] if self._labels_enabled(db) else 0
+            return (*row, pending) if row else (None, None, pending)
+
+    @staticmethod
+    def _record_application(db, revision, *, previous):
+        if revision is None or not revision.is_sales:
+            db.execute("DELETE FROM catalog_application")
+        elif previous is None or previous.revision != revision.revision:
+            db.execute("INSERT OR REPLACE INTO catalog_application VALUES (1, ?)",
+                       (datetime.now(timezone.utc).isoformat(),))
 
     @staticmethod
     def _read_revision(db, version: int) -> Revision | None:
@@ -189,6 +235,7 @@ class Catalog:
                     raise CatalogError(f"El cambio de perfil requiere una base {TEST_PROFILE} y un catálogo de venta.")
                 self.backup(test_backup, verify=True)
                 db.execute("DELETE FROM label_queue")
+                db.execute("DELETE FROM label_dispatch")
             elif current:
                 if revision.is_sales and not current.is_sales and current.profile == LEGACY_PROFILE:
                     self._migration_backup("antes-catalogo-venta", verify=True)
@@ -204,7 +251,8 @@ class Catalog:
                         raise CatalogError("El archivo es anterior o tiene la misma fecha que el catálogo vigente.")
             previous = self._label_products(db) if current and test_backup is None else None
             self._replace_catalog(db, snapshot)
-            if previous is not None:
+            self._record_application(db, revision, previous=current)
+            if previous is not None and self._labels_enabled(db):
                 self._queue_label_changes(db, previous, keep_inactive=revision.is_sales)
         return True
 
@@ -256,7 +304,11 @@ class Catalog:
                 legacy = revision if current.is_sales else current
                 if current.is_sales == revision.is_sales or legacy.profile != LEGACY_PROFILE:
                     raise CatalogError("El respaldo corresponde a otro catálogo.")
+            previous = self._label_products(db) if current and revision.is_sales and self.label_station else None
             self._replace_catalog(db, Snapshot(revision, products, sales, aliases))
+            self._record_application(db, revision, previous=current)
+            if previous is not None:
+                self._queue_label_changes(db, previous, keep_inactive=True)
 
     @staticmethod
     def _label_products(db):
@@ -267,7 +319,9 @@ class Catalog:
     def _queue_label_changes(self, db, previous, *, keep_inactive: bool):
         current = self._label_products(db)
         if not keep_inactive:
-            db.executemany("DELETE FROM label_queue WHERE product_id = ?", ((key,) for key in previous.keys() - current.keys()))
+            removed = [(key,) for key in previous.keys() - current.keys()]
+            db.executemany("DELETE FROM label_queue WHERE product_id = ?", removed)
+            db.executemany("DELETE FROM label_dispatch WHERE product_id = ?", removed)
         for key, row in current.items():
             old = previous.get(key)
             if old is None:
@@ -276,16 +330,20 @@ class Catalog:
                 reason = "Cambio"
             else:
                 continue
+            db.execute("DELETE FROM label_dispatch WHERE product_id = ?", (key,))
             db.execute("""
                 INSERT INTO label_queue (product_id, reason, previous_price_ars) VALUES (?, ?, ?)
                 ON CONFLICT(product_id) DO UPDATE SET reason =
                     CASE WHEN label_queue.reason = 'Manual' THEN excluded.reason ELSE label_queue.reason END,
                     previous_price_ars = CASE WHEN label_queue.reason = 'Manual'
-                        THEN excluded.previous_price_ars ELSE label_queue.previous_price_ars END
-            """, (key, reason, old["price_ars"] if old else None))
+                        THEN excluded.previous_price_ars ELSE label_queue.previous_price_ars END,
+                    copies = CASE WHEN ? AND label_queue.copies = 0 THEN 1 ELSE label_queue.copies END
+            """, (key, reason, old["price_ars"] if old else None, keep_inactive))
 
     def add_label(self, product_id: int) -> None:
         with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_label_station(db)
             db.execute("""
                 INSERT OR IGNORE INTO label_queue (product_id, reason)
                 SELECT id, 'Manual' FROM product WHERE id = ? AND active = 1
@@ -293,6 +351,9 @@ class Catalog:
 
     def selected_label_ids(self) -> set[int]:
         with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            if not self._labels_enabled(db):
+                return set()
             return {row[0] for row in db.execute("""
                 SELECT q.product_id FROM label_queue q JOIN product p ON p.id = q.product_id
                 WHERE q.copies > 0 AND p.active = 1
@@ -301,6 +362,8 @@ class Catalog:
     def set_labels_selected(self, product_ids, selected: bool) -> None:
         ids = ((product_id,) for product_id in product_ids)
         with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_label_station(db)
             if selected:
                 db.executemany("""
                     INSERT INTO label_queue (product_id, reason)
@@ -308,21 +371,65 @@ class Catalog:
                     ON CONFLICT(product_id) DO UPDATE SET copies = 1 WHERE label_queue.copies = 0
                 """, ids)
             else:
-                db.executemany("UPDATE label_queue SET copies = 0 WHERE product_id = ? AND copies > 0", ids)
+                db.executemany("""
+                    UPDATE label_queue SET copies = 0 WHERE product_id = ? AND copies > 0
+                    AND product_id NOT IN (SELECT product_id FROM label_dispatch)
+                """, ids)
 
     def labels(self):
         with closing(self.connect()) as db:
-            return db.execute(f"""
-                SELECT p.id, p.name, p.presentation, p.sale_unit, p.price_ars, {DISPLAY_PLU} AS plu,
-                    q.reason, q.previous_price_ars, q.copies, r.revision, r.profile
-                FROM label_queue q JOIN product p ON p.id = q.product_id CROSS JOIN revision r
-                WHERE p.active = 1 ORDER BY p.search_text, p.id
-            """).fetchall()
+            db.execute("BEGIN")
+            return self._labels(db) if self._labels_enabled(db) else []
+
+    @staticmethod
+    def _labels(db):
+        return db.execute(f"""
+            SELECT p.id, p.name, p.presentation, p.sale_unit, p.price_ars, {DISPLAY_PLU} AS plu,
+                q.reason, q.previous_price_ars, q.copies, r.revision, r.profile, d.batch_id
+            FROM label_queue q JOIN product p ON p.id = q.product_id CROSS JOIN revision r
+                LEFT JOIN label_dispatch d ON d.product_id = p.id
+            WHERE p.active = 1 ORDER BY p.search_text, p.id
+        """).fetchall()
+
+    def _check_label_station(self, db):
+        if not self._labels_enabled(db):
+            raise CatalogError("Prepará las etiquetas en el puesto de góndola del local.")
+
+    def claim_labels(self, rows):
+        batch_id = str(uuid4())
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_label_station(db)
+            available = tuple(row for row in self._labels(db) if row["copies"] > 0 and row["batch_id"] is None)
+            if not rows or rows != available:
+                raise CatalogError("El lote cambió. Revisalo antes de imprimir.")
+            db.executemany("INSERT INTO label_dispatch VALUES (?, ?)", ((row["id"], batch_id) for row in rows))
+        return batch_id
+
+    def finish_labels(self, batch_id):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM label_queue WHERE product_id IN (SELECT product_id FROM label_dispatch WHERE batch_id = ?)",
+                       (batch_id,))
+            db.execute("DELETE FROM label_dispatch WHERE batch_id = ?", (batch_id,))
+
+    def resolve_label(self, product_id, batch_id, *, reprint):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_label_station(db)
+            updated = db.execute("DELETE FROM label_dispatch WHERE product_id = ? AND batch_id = ?", (product_id, batch_id))
+            if not updated.rowcount:
+                raise CatalogError("El envío cambió. Revisá el lote actualizado.")
+            if not reprint:
+                db.execute("DELETE FROM label_queue WHERE product_id = ?", (product_id,))
 
     def set_label_copies(self, product_id: int, copies: int) -> None:
         if type(copies) is not int or not 0 <= copies <= 999:
             raise CatalogError("Ingresá una cantidad entre 0 y 999.")
         with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_label_station(db)
+            if db.execute("SELECT 1 FROM label_dispatch WHERE product_id = ?", (product_id,)).fetchone():
+                raise CatalogError("Revisá el envío anterior antes de cambiar las copias.")
             updated = db.execute("UPDATE label_queue SET copies = ? WHERE product_id = ?", (copies, product_id))
             if copies and not updated.rowcount:
                 added = db.execute("""

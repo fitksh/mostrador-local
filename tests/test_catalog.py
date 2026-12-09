@@ -32,6 +32,8 @@ def use_previous_schema(db, version):
             DROP TABLE legacy_plu;
             DROP TABLE sales_product;
             DROP TABLE cart_favorite;
+            DROP TABLE catalog_application;
+            DROP TABLE label_dispatch;
             ALTER TABLE revision DROP COLUMN schema_version;
             PRAGMA user_version = {version};
         """)
@@ -51,6 +53,47 @@ class CatalogTest(unittest.TestCase):
         snapshot = make_snapshot(profile, when, rows)
         self.file.write_text(json.dumps(snapshot), encoding="utf-8")
         return snapshot
+
+    def test_sale_label_dispatch_survives_restart_and_only_finishes_claimed_rows(self):
+        self.write([sales_product(1), sales_product(2)], profile=None)
+        self.db.import_file(self.file)
+        self.write([sales_product(1, price_ars=1500), sales_product(2, price_ars=1500)],
+                   when="2026-11-30T20:01:00-03:00", profile=None)
+        self.db.import_file(self.file)
+        self.db.set_label_copies(1, 3)
+        batch_id = self.db.claim_labels(tuple(self.db.labels()))
+        reopened = Catalog(self.db.path)
+        self.assertEqual(reopened.applied_status()[2], 4)
+        self.assertTrue(all(row["batch_id"] == batch_id for row in reopened.labels()))
+        with self.assertRaises(CatalogError):
+            reopened.claim_labels(tuple(reopened.labels()))
+        self.assertFalse(reopened.import_file(self.file))
+
+        self.write([sales_product(1, price_ars=1800), sales_product(2, price_ars=1500)],
+                   when="2026-11-30T20:02:00-03:00", profile=None)
+        reopened.import_file(self.file)
+        reopened.finish_labels(batch_id)
+        self.assertEqual([(r["id"], r["price_ars"], r["copies"], r["batch_id"]) for r in reopened.labels()],
+                         [(1, 1800, 3, None)])
+        second_batch = reopened.claim_labels(tuple(reopened.labels()))
+        reopened.resolve_label(1, second_batch, reprint=True)
+        self.assertIsNone(reopened.labels()[0]["batch_id"])
+        reopened.finish_labels(second_batch)
+        self.assertEqual(reopened.applied_status()[2], 3)
+
+    def test_sales_cache_without_label_role_preserves_hidden_prior_selection(self):
+        self.write([sales_product(1)], profile=None)
+        self.db.import_file(self.file)
+        self.db.add_label(1)
+        secondary = Catalog(self.db.path, label_station=False)
+        self.write([sales_product(1), sales_product(2)], when="2026-11-30T20:01:00-03:00", profile=None)
+        secondary.import_file(self.file)
+        self.assertFalse(secondary.labels())
+        self.assertFalse(secondary.selected_label_ids())
+        self.assertEqual(secondary.applied_status()[2], 0)
+        with self.assertRaises(CatalogError):
+            secondary.set_label_copies(1, 1)
+        self.assertEqual(self.db.selected_label_ids(), {1})
 
     def test_setting_copies_adds_a_product_directly_from_catalog(self):
         self.write([product(1), product(2, price_ars=None), product(3, active=False)])

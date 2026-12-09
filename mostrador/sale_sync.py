@@ -140,6 +140,13 @@ class SaleOutbox:
                 FROM local_sale s JOIN sale_outbox q USING (operation_id) GROUP BY s.station_id
             """)]
 
+    @staticmethod
+    def pending_count(db, station_id):
+        return db.execute("""
+            SELECT count(*) FROM local_sale s JOIN sale_outbox q USING (operation_id)
+            WHERE s.station_id = ? AND q.state = 'pending'
+        """, (station_id,)).fetchone()[0]
+
     def problems(self, limit=20):
         with closing(self.drafts.connect()) as db:
             return db.execute("""

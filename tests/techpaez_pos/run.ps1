@@ -2,16 +2,19 @@ param(
     [string]$Python = 'python',
     [string]$ArcaSource = '.local/arca-most25-source',
     [string]$DysSource = '.local/dys-most25-source',
-    [ValidateRange(1, 10)][int]$Runs = 2
+    [ValidateRange(1, 10)][int]$Runs = 2,
+    [switch]$Prices
 )
 $ErrorActionPreference = 'Stop'
 $env:MOST26_ARCA_SOURCE = (Resolve-Path -LiteralPath $ArcaSource).Path.Replace('\', '/')
 $env:MOST26_DYS_SOURCE = (Resolve-Path -LiteralPath $DysSource).Path.Replace('\', '/')
 $qa = @('compose','--env-file','NUL','-p','mostral-pos26-qa','-f','tests/techpaez_pos/compose.yml')
-$logs = New-Item -ItemType Directory -Force -Path '.local/most-26'
+$testFile = if ($Prices) { 'prices.py' } else { 'run.py' }
+$task = if ($Prices) { 'MOST-27' } else { 'MOST-26' }
+$logs = New-Item -ItemType Directory -Force -Path ".local/$($task.ToLowerInvariant())"
 foreach ($run in 1..$Runs) {
     docker @qa down
-    if ($LASTEXITCODE) { throw 'No se pudo retirar el ensayo anterior de MOST-26' }
+    if ($LASTEXITCODE) { throw "No se pudo retirar el ensayo anterior de $task" }
     try {
         docker @qa up -d --pull never --no-build
         if ($LASTEXITCODE) { throw 'No se pudo iniciar la instancia descartable' }
@@ -33,10 +36,10 @@ foreach ($run in 1..$Runs) {
             throw 'Los servicios ficticios no están disponibles'
         }
         $log = Join-Path $logs.FullName "corrida-$run.log"
-        & $Python -X utf8 tests/techpaez_pos/run.py *> $log
+        & $Python -X utf8 "tests/techpaez_pos/$testFile" *> $log
         $result = $LASTEXITCODE
         Get-Content -LiteralPath $log
-        if ($result) { throw "Falló la corrida $run de MOST-26 con código $result" }
+        if ($result) { throw "Falló la corrida $run de $task con código $result" }
     } finally {
         docker @qa down
     }

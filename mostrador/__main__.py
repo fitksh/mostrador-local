@@ -8,6 +8,7 @@ from tkinter import messagebox
 from mostrador.branding import APP_NAME, profile_directory
 from mostrador.catalog import Catalog, CatalogError
 from mostrador.install_update import close_handle, hold_installation, installation_root, open_startup_event, signal_startup
+from mostrador.labels import label_station_config
 from mostrador.ui import CounterWindow
 
 
@@ -45,7 +46,9 @@ def run(installation, startup, recovered: bool) -> int:
             return 1
     local_root = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     try:
-        catalog = Catalog(profile_directory(local_root) / "datos" / "catalogo.sqlite3")
+        profile = profile_directory(local_root)
+        catalog = Catalog(profile / "datos" / "catalogo.sqlite3",
+                          label_station=label_station_config(profile / "etiquetas.json"))
         CounterWindow(root, catalog, installation=installation)
     except (OSError, sqlite3.Error, CatalogError) as exc:
         if startup is None:

@@ -31,3 +31,15 @@ tar -xf $dysArchive -C .local/dys-most25-source
 El lanzador crea cada vez el proyecto Compose `mostral-pos26-qa` con bases en memoria y fuentes montadas en modo de sólo lectura. Comprueba que ARCA esté en entorno `test` e integraciones `mock`. Las semánticas de pago y comprobante se prueban con los servicios de esa instancia. Al finalizar o fallar retira sólo el proyecto Compose del ensayo. Python elimina los perfiles temporales. Los registros quedan en `.local/most-26/corrida-1.log` y `.local/most-26/corrida-2.log` con los identificadores ficticios de conciliación.
 
 El recorrido comprueba el peso de 300 g, lector de código, venta libre, pedido pausado, reparto, Fiados, abonos, recuperación de respuestas perdidas, PDF, devolución, arqueo y turno nuevo. Los dos cobros concurrentes se dirigen al mismo saldo desde dos sesiones de puesto autenticadas. Las ventanas de Mostral verifican la compra fiada, el abono posterior y la recuperación. El visor confirma el saldo web en el tamaño móvil indicado.
+
+## Precios confirmados y etiquetas de góndola
+
+Usá el mismo procedimiento de extracción en directorios distintos, con ARCA `d892e7e8e4760e284adcc86458f413d003fcbe69` y DYS `d5338088fbb9439e375e708eabd02f36d2d98f2d`. Asegurate de que el circuito anterior haya terminado antes de usar los mismos puertos.
+
+```powershell
+$env:MOST26_ARCA_IMAGE = 'arca-dys-arca65-final-test:latest'
+& tests/techpaez_pos/run.ps1 -Prices -Runs 2 -ArcaSource .local/most-27/arca -DysSource .local/most-27/dys
+Remove-Item Env:MOST26_ARCA_IMAGE
+```
+
+El ensayo hace una publicación ficticia de $700 a $850 en DYS con Cristi conectado a ambos servicios y Kirchner aislado de DYS. Usa Mostral para registrar una venta de $700, mantener un renglón abierto y otro pausado, recuperar una confirmación de ARCA cuya respuesta se pierde, y enviar un único lote a una NIIMBOT simulada. Las pruebas comprueban la convergencia en ARCA, el `304` de DYS y la cola vacía al reiniciar. Los registros quedan en `.local/most-27`.

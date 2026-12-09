@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
 from mostrador.cash import create_cash_schema
+from mostrador.catalog_reporting import create_catalog_report_schema
 from mostrador.checkout import create_checkout_schema
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.intake import create_intake_schema
@@ -18,7 +19,7 @@ from mostrador.sale_history import create_correction_schema
 from mostrador.sale_sync import migrate_outbox
 
 
-OPERATIONS_VERSION = 8
+OPERATIONS_VERSION = 9
 
 
 class DraftError(CartError):
@@ -61,6 +62,8 @@ class DraftStore:
                 create_correction_schema(db)
             if version < 8:
                 create_intake_schema(db)
+            if version < 9:
+                create_catalog_report_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

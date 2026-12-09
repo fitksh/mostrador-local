@@ -184,7 +184,7 @@ def proxy(tls, port, *, dys=False):
                     forwarded = {name: response.getheader(name) for name in ("Content-Type", "ETag")}
             body = json.loads(payload) if payload and "/session" not in self.path else None
             self.server.events.append((self.command, self.path, status, body))
-            if self.server.lose == self.path and self.command == "POST" and status in (200, 201):
+            if self.server.lose == self.path and self.command in ("POST", "PUT") and status in (200, 201):
                 self.server.lose = None
                 self.close_connection = True
                 return
@@ -196,7 +196,7 @@ def proxy(tls, port, *, dys=False):
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = forward
+        do_GET = do_POST = do_PUT = forward
 
         def log_message(self, *_):
             pass

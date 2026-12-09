@@ -17,6 +17,7 @@ from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME, OPERATIONS_FILENAME
 from mostrador.cart_window import CartWindow
 from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
+from mostrador.catalog_reporting import CatalogReporter
 from mostrador.credentials import CredentialError
 from mostrador.intake_panel import IntakeWindow
 from mostrador.drafts import DraftCart, DraftError, DraftStore
@@ -158,7 +159,8 @@ class CounterWindow:
         except (DraftError, sqlite3.Error):
             pass
         outbox = SaleOutbox(self.draft_store) if self.draft_store is not None else None
-        self.arca = ArcaPanel(frame, catalog.path.parent.parent, outbox=outbox)
+        reporter = CatalogReporter(catalog, outbox) if outbox is not None else None
+        self.arca = ArcaPanel(frame, catalog.path.parent.parent, outbox=outbox, catalog_reporter=reporter)
         self.arca.grid(row=7, sticky="ew", pady=(4, 0))
         install = None
         if installation and version:
@@ -203,6 +205,7 @@ class CounterWindow:
         scroll = self.tree.yview()[0] if keep_selection else 0
         self.results = {str(row["id"]): row for row in self.catalog.search(self.query.get()[:240])}
         self.result_order = list(self.results)
+        self.can_label = self.catalog.labels_enabled()
         self.marked = self.catalog.selected_label_ids()
         children = self.tree.get_children()
         if children:
@@ -300,6 +303,10 @@ class CounterWindow:
         return ImageTk.PhotoImage(tile, master=self.root)
 
     def open_labels(self):
+        if not self.catalog.labels_enabled():
+            messagebox.showinfo("Etiquetas de góndola", "Prepará las etiquetas en el puesto de góndola del local.",
+                                parent=self.root)
+            return
         if self.labels is None or not self.labels.winfo_exists():
             self.labels = LabelWindow(self.root, self.catalog, print_connection=self.label_connection,
                                       on_queue_changed=self.refresh_checks)
@@ -307,7 +314,7 @@ class CounterWindow:
         self.labels.lift()
 
     def checkbox_value(self, row):
-        if row["active"]:
+        if self.can_label and row["active"]:
             if row["id"] in self.marked:
                 return CHECKED
             if row["price_ars"] is not None:
@@ -362,7 +369,7 @@ class CounterWindow:
             return
         try:
             self.catalog.set_labels_selected(ids, selected)
-        except sqlite3.Error as exc:
+        except (CatalogError, sqlite3.Error) as exc:
             messagebox.showerror("Etiquetas", str(exc), parent=self.root)
         else:
             self.refresh_checks()
