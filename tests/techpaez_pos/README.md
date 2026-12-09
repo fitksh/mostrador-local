@@ -51,3 +51,57 @@ Compilá con `packaging/build.ps1 -Pilot -Version 0.99.1`, con las rutas a Pytho
 Desde la raíz del repositorio, ejecutá `python -m tests.techpaez_pos.installer` con `--installer` apuntando al paquete de `dist/piloto`, `--legacy` al directorio `app` extraído del instalador Mostrador Local 0.5.3 y `--previous` al `dist/Mostral` compilado con `-Version 0.99.0` desde `3fe0fc5`. Indicá también `--commit` con el SHA completo que contiene el código del candidato y `--work` con una carpeta local existente para las copias descartables.
 
 El ensayo requiere una cuenta de Windows sin credenciales de ARCA. Los perfiles desechables carecen del certificado de DYS y el canal apunta a loopback. El ensayo prepara una firma Ed25519 efímera, entrega el manifiesto y la descarga desde memoria, ejecuta NSIS y Tk y compara los datos antes y después. El corte termina el proceso de NSIS después del reemplazo y antes de lanzar el candidato. La pausa para provocar el corte sólo se compila con `-Pilot`.
+
+## Restauración aislada y conciliación por operación (RPI-23)
+
+```powershell
+$env:RPI23_ARCA_SOURCE = 'C:/Users/LaMaquina/Documents/GitHub/arca_dys-raspi2'
+$env:RPI23_DYS_SOURCE = (Resolve-Path .local/dys-most25-source).Path
+python -X utf8 -m tests.techpaez_pos.restore
+```
+
+El ensayo arma el proyecto Compose `mostral-rpi23-qa`:
+- **Componentes:** ARCA con la migración 0037, PostgreSQL 17 y 16, DYS y tres netbooks simuladas con la base SQLite real de Mostral.
+- **Netbooks:** Cristi y Kirchner comparten el cajón 1; Netbook2 usa el cajón 2.
+
+Recorrido:
+1. **Antes de la copia:** un turno, ventas en efectivo, una venta fiada y un abono.
+2. **Copia:** `pg_dump -Fc` de ARCA y de DYS.
+3. **Después de la copia:**
+   - más ventas, otra fiada y otro abono;
+   - un turno nuevo en el cajón 2;
+   - un cambio de precio en DYS;
+   - dos ventas que quedan pendientes por corte de red.
+4. **Pérdida:** se borra el servidor con sus volúmenes.
+5. **Restauración:** ambas copias en bases nuevas.
+6. **Perfiles nuevos:** cada netbook recibe su base local en un perfil nuevo.
+7. **Conciliación** con `mostrador.recovery`: consultar cada operación antes de reenviarla, y después reenviar los pendientes con la cola normal.
+
+Todo se retira al final.
+
+### Política
+
+- **Respaldo central.** El respaldo de ARCA y DYS es `pg_dump -Fc`, el mismo que toma Duplicati. El dump de ARCA tardó 0,7 s.
+- **No vaciar la cola local.** No borrar `mostral.sqlite3` ni sus colas. Las ventas y los abonos confirmados conservan su comando exacto y la hora de confirmación, y son la fuente para reconstruir lo posterior a la copia. Para respaldar la netbook, copiar el archivo con Mostral cerrado. Nunca restaurar una base de netbook más vieja sobre una más nueva.
+- **Credenciales.**
+  - El token de puesto sigue sirviendo si se emitió antes de la copia. Si se renovó después, hay que volver a emitirlo con `renew-station`.
+  - Las sesiones de operador abiertas después de la copia quedan inválidas (HTTP 401) y hay que volver a iniciar sesión.
+- **Conciliación.**
+  1. `build_plan(drafts, hora_de_la_copia)` lista lo confirmado después de la copia.
+  2. `missing_shifts` detecta los turnos que faltan.
+  3. `replay` consulta `operations/{id}` y sólo envía lo que falta.
+
+  Repetirla no duplica nada (comprobado).
+- **Operaciones de caja.** Apertura, movimientos, arqueos y cierre no quedan guardados en la netbook después de confirmarse. Si un turno se abrió después de la copia, `reopen_shift` lo reabre con su mismo ID y el fondo que declare la persona responsable. Los movimientos y el cierre se vuelven a registrar a mano.
+
+### Resultado medido
+
+- **Recuperación completa** cuando el turno y la sesión del operador son anteriores a la copia:
+  - 3 ventas y 1 abono recuperados, más 2 pendientes reenviados;
+  - totales, abonos, saldo de Fiados y cantidad de operaciones iguales al origen;
+  - 0 duplicados.
+- **Tiempo:** servidor nuevo con ambas copias en 13,8 s; conciliación completa a los 16,5 s de la pérdida (réplica con pocos datos).
+- **Brecha 1:** ARCA exige que la hora de cada operación sea posterior al inicio de la sesión con la que se envía. Una sesión iniciada después de las ventas (perfil reinstalado o sesión iniciada después de la copia) recibe `409 reconciliation_required`.
+- **Brecha 2:** ARCA registra la apertura reconstruida con la hora en que la recibe. Las ventas de un turno abierto después de la copia (en el ensayo, 2 ventas por $1750) quedan guardadas en la netbook pero ARCA las rechaza.
+- **Hasta resolver las brechas,** se pierde temporalmente en ARCA todo lo de turnos o sesiones posteriores a la última copia. Con una copia nocturna y una caída durante el día, eso equivale a la jornada entera. Hace falta una importación de recuperación en ARCA, o un respaldo continuo (WAL) que acorte la ventana.
+- **DYS:** se pierden los cambios de catálogo posteriores a la copia.

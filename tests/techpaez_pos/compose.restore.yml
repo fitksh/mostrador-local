@@ -1,0 +1,92 @@
+# RPI-23: servidor de origen y servidor restaurado, con datos ficticios.
+# El origen guarda sus bases en volúmenes con nombre para poder perderlos a propósito.
+x-arca: &arca
+  image: ${RPI23_ARCA_IMAGE:-arca69-final-test:latest}
+  command: [sh, -c, "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+  volumes:
+    - "${RPI23_ARCA_SOURCE}/app:/app/app:ro"
+    - "${RPI23_ARCA_SOURCE}/contracts:/app/contracts:ro"
+    - "${RPI23_ARCA_SOURCE}/migrations:/app/migrations:ro"
+  ports: ["127.0.0.1:18836:8000"]
+  networks: [fixture]
+x-arca-env: &arca-env
+  ENV: test
+  INTEGRATIONS_MODE: mock
+  ALLOW_LIVE_OPERATIONS: "false"
+  MOSTRAL_POS_HOSTS: 127.0.0.1
+  MOSTRAL_POS_CLIENT_NETWORKS: 10.231.227.0/24,192.168.65.0/24,127.0.0.0/8
+x-pg: &pg
+  healthcheck:
+    test: [CMD-SHELL, pg_isready -U qa -d qa]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+  networks: [fixture]
+x-pg-env: &pg-env
+  POSTGRES_DB: qa
+  POSTGRES_USER: qa
+  POSTGRES_PASSWORD: ficticio-rpi23
+x-dys-env: &dys-env
+  DJANGO_SECRET_KEY: comercio-ficticio-rpi23
+  DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost
+  PUBLIC_BASE_URL: http://127.0.0.1:18837
+  ORDER_ALLOW_LOCAL_URLS: "1"
+  POSTGRES_DB: qa
+  POSTGRES_USER: qa
+  POSTGRES_PASSWORD: ficticio-rpi23
+  PYTHONDONTWRITEBYTECODE: "1"
+services:
+  arca-db:
+    <<: *pg
+    image: postgres:17.8-alpine
+    environment: *pg-env
+    volumes: [arca-origen:/var/lib/postgresql/data]
+  arca:
+    <<: *arca
+    environment:
+      <<: *arca-env
+      DATABASE_URL: postgresql://qa:ficticio-rpi23@arca-db:5432/qa
+    depends_on: {arca-db: {condition: service_healthy}}
+  dys-db:
+    <<: *pg
+    image: postgres:16-alpine
+    environment: *pg-env
+    volumes: [dys-origen:/var/lib/postgresql/data]
+  dys:
+    image: dysmostqa-web:latest
+    command: [sh, -c, "python manage.py migrate --noinput && sleep infinity"]
+    environment: {<<: *dys-env, POSTGRES_HOST: dys-db}
+    volumes: ["${RPI23_DYS_SOURCE}:/app:ro"]
+    depends_on: {dys-db: {condition: service_healthy}}
+    networks: [fixture]
+  # Servidor nuevo: bases vacías en memoria donde se restaura la copia.
+  arca-db-nueva:
+    <<: *pg
+    image: postgres:17.8-alpine
+    profiles: [restaurado]
+    environment: *pg-env
+    tmpfs: [/var/lib/postgresql/data]
+  arca-nueva:
+    <<: *arca
+    profiles: [restaurado]
+    command: [sh, -c, "alembic current && uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+    environment:
+      <<: *arca-env
+      DATABASE_URL: postgresql://qa:ficticio-rpi23@arca-db-nueva:5432/qa
+    depends_on: {arca-db-nueva: {condition: service_healthy}}
+  dys-db-nueva:
+    <<: *pg
+    image: postgres:16-alpine
+    profiles: [restaurado]
+    environment: *pg-env
+    tmpfs: [/var/lib/postgresql/data]
+volumes:
+  arca-origen:
+  dys-origen:
+networks:
+  fixture:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 10.231.227.0/24

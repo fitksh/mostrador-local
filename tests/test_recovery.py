@@ -1,0 +1,75 @@
+import json
+import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+from uuid import uuid4
+
+from mostrador import recovery
+from mostrador.arca import ArcaError, ArcaProblem
+from mostrador.checkout import save_sale
+from mostrador.drafts import DraftStore
+
+CUTOFF = "2026-12-09T03:00:00+00:00"
+STATION, OPERATOR, SHIFT, REGISTER = (str(uuid4()) for _ in range(4))
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.drafts = DraftStore(Path(temporary.name) / "operativa.sqlite3")
+        self.sequence = 0
+
+    def sale(self, occurred_at, state, received_at=None):
+        self.sequence += 1
+        operation_id = str(uuid4())
+        command = {"operation_id": operation_id, "shift_id": SHIFT, "occurred_at": occurred_at}
+        row = (operation_id, 1, STATION, OPERATOR, SHIFT, REGISTER, "2026-12-09", occurred_at, self.sequence,
+               "700.00", "700.00", "0.00", json.dumps({"catalog_revision": "r", "lines": [], "payments": []}))
+        with closing(self.drafts.connect()) as db, db:
+            save_sale(db, row)
+            db.execute("INSERT INTO sale_outbox (operation_id, state, attempts, command, received_at) "
+                       "VALUES (?, ?, 1, ?, ?)", (operation_id, state, json.dumps(command), received_at))
+        return operation_id
+
+    def payment(self, occurred_at, received_at):
+        operation_id = str(uuid4())
+        command = {"operation_id": operation_id, "shift_id": SHIFT, "occurred_at": occurred_at, "customer_id": 7}
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("INSERT INTO credit_operation (operation_id, kind, origin, command, received_at) "
+                       "VALUES (?, 'credit_payment', 'https://arca', ?, ?)",
+                       (operation_id, json.dumps(command), received_at))
+        return operation_id
+
+    def test_plan_lists_only_operations_confirmed_after_the_backup_in_order(self):
+        self.sale("2026-12-09T02:00:00+00:00", "confirmed", "2026-12-09T02:00:01.000000+00:00")
+        late = self.sale("2026-12-09T03:10:00+00:00", "confirmed", "2026-12-09T03:10:01.000000+00:00")
+        self.sale("2026-12-09T03:20:00+00:00", "pending")
+        paid = self.payment("2026-12-09T03:05:00+00:00", "2026-12-09T03:05:01.000000+00:00")
+        plan = recovery.build_plan(self.drafts, CUTOFF)
+        self.assertEqual([op.operation_id for op in plan.operations], [paid, late])
+        self.assertEqual(plan.pending_sales, 1)
+        self.assertEqual(plan.shifts[SHIFT][0], REGISTER)
+
+    def test_cutoff_requires_a_timezone(self):
+        with self.assertRaises(ValueError):
+            recovery.normalize_cutoff("2026-12-09T03:00:00")
+
+    def test_replay_checks_before_sending_and_never_repeats(self):
+        sale = self.sale("2026-12-09T03:10:00+00:00", "confirmed", "2026-12-09T03:10:01.000000+00:00")
+        plan = recovery.build_plan(self.drafts, CUTOFF)
+        transport = Mock()
+        transport.request.side_effect = [
+            ArcaError(ArcaProblem.RESPONSE, status=404, code="not_found"),
+            {"operation_type": "sale", "operation_id": sale, "resource_id": sale,
+             "received_at": "2026-12-09T04:00:00Z"},
+        ]
+        self.assertEqual(recovery.replay(transport, "token", plan), {"present": 0, "restored": 1})
+        self.assertEqual([call.args[:2] for call in transport.request.call_args_list],
+                         [("GET", f"/api/mostral/pos/v1/operations/{sale}"), ("POST", "/api/mostral/pos/v1/sales")])
+
+
+if __name__ == "__main__":
+    unittest.main()
