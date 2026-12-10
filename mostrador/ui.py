@@ -1,42 +1,57 @@
-"""Pantalla local de consulta e importación del catálogo."""
+"""Ventana principal de Mostral: barra superior, pantalla de venta y estado de los servicios."""
 
+import re
 import sqlite3
 import tkinter as tk
-from bisect import bisect_right
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from math import ceil
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from mostrador import theme
 from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME, OPERATIONS_FILENAME
-from mostrador.cart_window import CartWindow
-from mostrador.catalog import LEGACY_PROFILE, SALE_UNITS, TEST_PROFILE, Catalog, CatalogError, format_price
+from mostrador.cart_window import SalePanel
+from mostrador.catalog import TEST_PROFILE, Catalog, CatalogError
 from mostrador.catalog_reporting import CatalogReporter
 from mostrador.credentials import CredentialError
-from mostrador.intake_panel import IntakeWindow
 from mostrador.drafts import DraftCart, DraftError, DraftStore
 from mostrador.install_update import launch_update
+from mostrador.intake_panel import IntakeWindow
 from mostrador.labels import LabelWindow
-from mostrador.photos import PhotoWindow, read_photo
 from mostrador.sale_sync import SaleOutbox
 from mostrador.sync import CA_FILENAME, SYNC_INTERVAL_MS, SyncError, SyncResult, sync_catalog
 from mostrador.update_panel import UpdatePanel
 from mostrador.updates import UpdateError, installed_version
 
 
-THUMBNAIL_SIZE = 288
-PHOTO_COLUMN_PADDING = 24
-PHOTO_ROW_PADDING = 12
-THUMBNAIL_CACHE_SIZE = 96
-NAME_CELL_PADDING = 10
-CHECKED, UNCHECKED, UNAVAILABLE = "☑", "☐", "—"
 STALE_AFTER = timedelta(hours=24)
+PILL_REFRESH_MS = 1000
+
+
+class Pill(tk.Label):
+    """Indicador compacto de estado (verde, ámbar o rojo) que abre su detalle con un clic."""
+
+    TONES = {
+        "ok": (theme.TEAL_SOFT, theme.TEAL),
+        "warn": (theme.AMBER_SOFT, theme.AMBER),
+        "error": (theme.RED_SOFT, theme.RED),
+        "idle": (theme.SURFACE_ALT, theme.MUTED),
+    }
+
+    def __init__(self, parent, command=None):
+        super().__init__(parent, padx=10, pady=5, font=(theme.FAMILY, 9, "bold"),
+                         cursor="hand2" if command else "")
+        if command is not None:
+            self.bind("<Button-1>", lambda _e: command())
+        self.show("", "idle")
+
+    def show(self, text, tone):
+        background, foreground = self.TONES[tone]
+        self.configure(text=f"● {text}", background=background, foreground=foreground)
 
 
 class CounterWindow:
@@ -45,13 +60,6 @@ class CounterWindow:
         self.catalog = catalog
         version = installed_version()
         update_directory = catalog.path.parent.parent / "actualizaciones"
-        self.results = {}
-        self.result_order = []
-        self.thumbnail_size = THUMBNAIL_SIZE
-        self.photo_cache = OrderedDict()
-        self.visible_refresh = None
-        self.photo_window = None
-        self.marked = set()
         self.labels = None
         self.cart_window = None
         self.intake_window = None
@@ -59,125 +67,190 @@ class CounterWindow:
         self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
+        self.pill_timer = None
         self.last_verified = None
         self.sync_failed = False
+        self.sync_message = "Pendiente de revisión."
         self.ca_path = catalog.path.parent / CA_FILENAME
         root.title(APP_NAME)
         if root.tk.call("tk", "windowingsystem") == "win32":
             root.iconbitmap(default=str(Path(__file__).with_name("icono.ico")))
+        theme.apply(root)
         with Image.open(Path(__file__).with_name("logo.png")) as logo:
-            logo.thumbnail((184, 39), Image.Resampling.LANCZOS)
+            logo.thumbnail((150, 32), Image.Resampling.LANCZOS)
             self.brand_image = ImageTk.PhotoImage(logo, master=root)
-        root.minsize(680, 410)
-        width = min(1000, root.winfo_screenwidth() - 40)
-        height = min(655, root.winfo_screenheight() - 90)
+        root.minsize(1000, 600)
+        width = min(1366, root.winfo_screenwidth() - 40)
+        height = min(768, root.winfo_screenheight() - 90)
         root.geometry(f"{width}x{height}")
 
-        style = ttk.Style(root)
-        self.catalog_font = font.Font(root=root, family="Segoe UI", size=11)
-        style.configure("Treeview", rowheight=32, font=self.catalog_font)
-        style.configure("Catalog.Treeview", rowheight=self.thumbnail_size + PHOTO_ROW_PADDING)
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
-        style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"), foreground="#153342")
+        self.build_topbar(root, version)
+        self.body = tk.Frame(root, background=theme.BG)
+        self.body.pack(fill="both", expand=True)
+        self.build_statusbar(root, version, installation, update_directory)
 
-        frame = ttk.Frame(root, padding=14)
-        frame.pack(fill="both", expand=True)
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(3, weight=1)
-        ttk.Label(frame, text=APP_NAME, image=self.brand_image).grid(row=0, sticky="w")
-
-        actions = ttk.Frame(frame)
-        actions.grid(row=0, sticky="e")
-        ttk.Button(actions, text="Importar catálogo…", command=self.import_catalog).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Guardar respaldo…", command=self.save_backup).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Restaurar catálogo…", command=self.restore_catalog).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Etiquetas…", command=self.open_labels).pack(side="left")
-
-        searchbar = ttk.Frame(frame)
-        searchbar.grid(row=1, sticky="ew", pady=(14, 3))
-        searchbar.columnconfigure(1, weight=1)
-        ttk.Label(searchbar, text="Buscar").grid(row=0, column=0, padx=(0, 10))
-        self.query = tk.StringVar()
-        self.search = ttk.Entry(searchbar, textvariable=self.query, font=("Segoe UI", 13))
-        self.search.grid(row=0, column=1, sticky="ew", ipady=3)
-        ttk.Button(searchbar, text="Carrito · F2", command=self.open_cart).grid(row=0, column=2, padx=(8, 0))
-        filters = ttk.Frame(frame)
-        filters.grid(row=2, sticky="ew", pady=(0, 8))
-        ttk.Label(filters, text="Nombre, presentación, PLU o código de barras").pack(side="left")
-        self.unmark_button = ttk.Button(filters, text="Desmarcar resultados", command=lambda: self.mark_results(False))
-        self.unmark_button.pack(side="right")
-        self.mark_button = ttk.Button(filters, text="Marcar resultados", command=lambda: self.mark_results(True))
-        self.mark_button.pack(side="right", padx=(8, 6))
-        ttk.Button(filters, text="Avisar faltante…", command=self.catalog_shortage).pack(side="right", padx=(6, 0))
-
-        table = ttk.Frame(frame)
-        table.grid(row=3, sticky="nsew")
-        table.rowconfigure(0, weight=1)
-        table.columnconfigure(0, weight=1)
-        columns = (
-            ("name", "Producto", 60, True, "w"),
-            ("price", "Precio minorista", 114, False, "e"),
-            ("unit", "Unidad", 62, False, "w"),
-            ("plu", "PLU", 84, False, "center"),
-            ("state", "Estado", 60, False, "w"),
-            ("labels", "Etiquetas", 74, False, "center"),
-        )
-        self.tree = ttk.Treeview(
-            table, columns=[column[0] for column in columns], show=("tree", "headings"),
-            selectmode="browse", style="Catalog.Treeview", height=1,
-        )
-        self.tree.heading("#0", text="Foto")
-        self.tree.column("#0", width=THUMBNAIL_SIZE + PHOTO_COLUMN_PADDING, stretch=False, anchor="center")
-        for key, label, width, stretch, anchor in columns:
-            self.tree.heading(key, text=label, anchor=anchor)
-            self.tree.column(key, width=width, minwidth=45, stretch=stretch, anchor=anchor)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        self.tree.tag_configure("inactive", foreground="#6b6259")
-        self.tree.bind("<Button-1>", self.click_result)
-        self.tree.bind("<space>", self.toggle_selected_label)
-        self.tree.bind("<Configure>", self.queue_visible_rows)
-        self.tree.bind("<Map>", self.queue_visible_rows)
-        self.tree.bind("<B1-Motion>", self.queue_visible_rows)
-        self.scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        self.scroll.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=self.results_scrolled)
-
-        ttk.Separator(frame).grid(row=4, sticky="ew", pady=(8, 0))
-        self.status = ttk.Label(frame, padding=(0, 6, 0, 0))
-        self.status.grid(row=5, sticky="w")
-        sync_area = ttk.Frame(frame)
-        sync_area.grid(row=6, sticky="ew")
-        self.sync_status = ttk.Label(sync_area, text="DYS · Pendiente de revisión.", wraplength=425)
-        self.sync_status.pack(side="left")
-        self.sync_button = ttk.Button(sync_area, text="Actualizar catálogo", command=self.start_sync)
-        self.sync_button.pack(side="right")
-        self.transition_button = ttk.Button(
-            sync_area, text="Pasar a catálogo de venta…", command=self.prepare_profile,
-        )
         try:
             self.draft_store = DraftStore(catalog.path.with_name(OPERATIONS_FILENAME))
         except (DraftError, sqlite3.Error):
             pass
         outbox = SaleOutbox(self.draft_store) if self.draft_store is not None else None
         reporter = CatalogReporter(catalog, outbox) if outbox is not None else None
-        self.arca = ArcaPanel(frame, catalog.path.parent.parent, outbox=outbox, catalog_reporter=reporter)
-        self.arca.grid(row=7, sticky="ew", pady=(4, 0))
+        # El panel de ARCA conserva su lógica y sus ventanas; su estado se muestra en la barra superior.
+        self.arca = ArcaPanel(self.body, catalog.path.parent.parent, outbox=outbox, catalog_reporter=reporter)
+        self.revision = catalog.revision()
+
+        root.bind("<Escape>", self.escape, add="+")
+        self.open_cart()
+        self.refresh()
+        self.sync_timer = root.after_idle(self.scheduled_sync)
+        self.pill_timer = root.after(300, self.refresh_pills)
+        root.bind("<Destroy>", self.stop_scheduling, add="+")
+
+    # Construcción ----------------------------------------------------------
+    def build_topbar(self, root, version):
+        bar = tk.Frame(root, background=theme.SURFACE, highlightthickness=1, highlightbackground=theme.BORDER)
+        bar.pack(fill="x")
+        tk.Label(bar, image=self.brand_image, background=theme.SURFACE).pack(side="left", padx=(16, 18), pady=10)
+        self.catalog_pill = Pill(bar, command=self.start_sync)
+        self.catalog_pill.pack(side="left", padx=(0, 6))
+        self.arca_pill = Pill(bar, command=lambda: self.arca.open_controls())
+        self.arca_pill.pack(side="left", padx=(0, 6))
+        self.sales_pill = Pill(bar, command=lambda: self.arca.open_sales())
+        self.sales_pill.pack(side="left")
+
+        menu_button = ttk.Menubutton(bar, text="☰  Más", style="Toolbar.TMenubutton")
+        menu_button.pack(side="right", padx=(6, 16))
+        self.menu = tk.Menu(menu_button, tearoff=False)
+        menu_button.configure(menu=self.menu)
+        ttk.Button(bar, text="Caja", style="Toolbar.TButton", command=lambda: self.arca.open_cash()).pack(
+            side="right", padx=3)
+        self.history_button = ttk.Button(bar, text="Historial", style="Toolbar.TButton",
+                                         command=lambda: self.arca.open_history())
+        self.history_button.pack(side="right", padx=3)
+        self.fiados_button = ttk.Button(bar, text="Fiados", style="Toolbar.TButton",
+                                        command=lambda: self.arca.open_fiados())
+        self.fiados_button.pack(side="right", padx=3)
+        self.operator_label = tk.Label(bar, background=theme.SURFACE, foreground=theme.MUTED, cursor="hand2",
+                                       font=(theme.FAMILY, 10))
+        self.operator_label.pack(side="right", padx=(0, 12))
+        self.operator_label.bind("<Button-1>", lambda _e: self.arca.open_controls())
+
+        self.topbar = bar
+        bar.bind("<Configure>", self.adapt_topbar)
+        menu = self.menu
+        menu.add_command(label="Venta rápida            F3", command=lambda: self.cart_window.open_quick_search())
+        menu.add_command(label="Pedidos pausados", command=lambda: self.cart_window.show_paused())
+        menu.add_separator()
+        menu.add_command(label="Caja (apertura, movimientos, cierre)", command=lambda: self.arca.open_cash())
+        menu.add_command(label="Fiados", command=lambda: self.arca.open_fiados())
+        menu.add_command(label="Historial y devoluciones", command=lambda: self.arca.open_history())
+        menu.add_command(label="Pagos y facturas", command=lambda: self.arca.open_billing())
+        menu.add_command(label="Envío de ventas a ARCA", command=lambda: self.arca.open_sales())
+        menu.add_command(label="Sesión de ARCA (operador y turno)", command=lambda: self.arca.open_controls())
+        menu.add_separator()
+        menu.add_command(label="Pedir alta de producto…", command=lambda: self.open_intake("create", search=""))
+        menu.add_command(label="Avisar faltante del producto elegido…", command=self.catalog_shortage)
+        menu.add_command(label="Etiquetas de góndola…", command=self.open_labels)
+        menu.add_separator()
+        catalog_menu = tk.Menu(menu, tearoff=False)
+        catalog_menu.add_command(label="Actualizar ahora", command=self.start_sync)
+        catalog_menu.add_command(label="Importar catálogo…", command=self.import_catalog)
+        catalog_menu.add_command(label="Guardar respaldo…", command=self.save_backup)
+        catalog_menu.add_command(label="Restaurar catálogo…", command=self.restore_catalog)
+        self.transition_index = None
+        self.catalog_menu = catalog_menu
+        menu.add_cascade(label="Catálogo", menu=catalog_menu)
+        menu.add_command(label=f"Acerca de {APP_NAME}", command=lambda: messagebox.showinfo(
+            APP_NAME, f"{APP_NAME} {version or 'de desarrollo'}\nPunto de venta de Dulce y Salado.",
+            parent=root))
+
+    def adapt_topbar(self, event):
+        # En pantallas angostas Historial queda sólo en el menú para no cortar Fiados y Caja.
+        if event.width < 1240:
+            self.history_button.pack_forget()
+        elif not self.history_button.winfo_ismapped():
+            self.history_button.pack(side="right", padx=3, before=self.fiados_button)
+
+    def build_statusbar(self, root, version, installation, update_directory):
+        bar = tk.Frame(root, background=theme.BG)
+        bar.pack(fill="x", side="bottom")
+        ttk.Separator(root).pack(fill="x", side="bottom")
+        self.status = ttk.Label(bar, style="Muted.TLabel", padding=(16, 4, 0, 4), font=(theme.FAMILY, 9))
+        self.status.pack(side="left")
+        self.sync_status = ttk.Label(bar, style="Muted.TLabel", padding=(12, 4), font=(theme.FAMILY, 9))
+        self.sync_status.pack(side="left")
         install = None
         if installation and version:
             install = lambda release: self.install_update(installation, update_directory, release, version)
-        UpdatePanel(frame, update_directory, version, install=install).grid(row=8, sticky="ew")
-        self.revision = catalog.revision()
+        UpdatePanel(bar, update_directory, version, install=install).pack(side="right", padx=(0, 16))
+        # Se conserva como control oculto para el ensayo automatizado y para el menú Catálogo.
+        self.sync_button = ttk.Button(bar, text="Actualizar catálogo", command=self.start_sync)
 
-        self.query.trace_add("write", self.refresh)
-        root.bind("<Control-f>", self.focus_search)
-        root.bind("<F2>", self.open_cart)
-        root.bind("<Escape>", self.clear_search)
-        self.search.bind("<Down>", self.focus_results)
-        self.refresh()
-        self.search.focus_set()
-        self.sync_timer = root.after_idle(self.scheduled_sync)
-        root.bind("<Destroy>", self.stop_scheduling, add="+")
+    # Estado ----------------------------------------------------------------
+    def refresh_pills(self):
+        self.pill_timer = self.root.after(PILL_REFRESH_MS, self.refresh_pills)
+        arca = self.arca
+        session = arca.online_session
+        if session is not None:
+            shift = session.info.active_cash_shift
+            text = "ARCA en línea"
+            tone = "ok" if shift is not None else "warn"
+            if shift is None:
+                text += " · sin turno"
+            self.operator_label.configure(text=f"👤 {session.operator}")
+        elif arca.offline and arca.session is not None:
+            text, tone = "ARCA sin conexión · sólo efectivo", "warn"
+            self.operator_label.configure(text=f"👤 {arca.session.operator}")
+        elif arca.client is None:
+            text, tone = "ARCA sin configurar", "idle"
+            self.operator_label.configure(text="")
+        else:
+            text, tone = "ARCA · ingresá operador", "warn"
+            self.operator_label.configure(text="👤 Ingresar")
+        self.arca_pill.show(text, tone)
+        counts = re.search(r"Pendientes (\d+) · Para revisar (\d+)", arca.sales_status.get())
+        pending, review = (int(value) for value in counts.groups()) if counts else (0, 0)
+        if review:
+            self.sales_pill.show(f"{review} venta{'s' if review != 1 else ''} para revisar", "error")
+        elif pending:
+            self.sales_pill.show(f"{pending} venta{'s' if pending != 1 else ''} sin enviar a ARCA", "warn")
+        if review or pending:
+            self.sales_pill.pack(side="left")
+        else:
+            self.sales_pill.pack_forget()
 
+    def refresh(self, *_args, keep_selection=False):
+        if self.cart_window is not None:
+            self.cart_window.refresh_search(keep_selection=keep_selection)
+        self.show_catalog_status()
+        transition = bool(self.revision and not self.revision.is_sales and self.revision.profile == TEST_PROFILE)
+        label = "Pasar a catálogo de venta…"
+        if transition and self.transition_index is None:
+            self.catalog_menu.add_command(label=label, command=self.prepare_profile)
+            self.transition_index = self.catalog_menu.index("end")
+        elif not transition and self.transition_index is not None:
+            self.catalog_menu.delete(self.transition_index)
+            self.transition_index = None
+
+    def show_catalog_status(self):
+        if self.revision:
+            date = datetime.fromisoformat(self.revision.generated_at).astimezone()
+            name = "Catálogo de venta" if self.revision.is_sales else f"Catálogo {self.revision.profile}"
+            self.status.configure(text=f"{name} · {self.revision.count} productos · revisión "
+                                       f"{self.revision.revision[:8]} del {date:%d/%m %H:%M}")
+            stale = self.sync_failed or datetime.now(timezone.utc) - (self.last_verified or date) >= STALE_AFTER
+            if self.sync_job is not None:
+                self.catalog_pill.show("Catálogo · actualizando…", "idle")
+            elif stale:
+                self.catalog_pill.show("Catálogo sin confirmar", "warn")
+            else:
+                checked = (self.last_verified or date).astimezone()
+                self.catalog_pill.show(f"Catálogo al día · {checked:%H:%M}", "ok")
+        else:
+            self.status.configure(text="Esperando catálogo. También podés importarlo desde ☰ Más → Catálogo.")
+            self.catalog_pill.show("Sin catálogo", "error")
+
+    # Actualización del programa --------------------------------------------
     def install_update(self, installation, directory, release, version):
         title = f"Actualizar {APP_NAME}"
         if not messagebox.askokcancel(
@@ -200,107 +273,42 @@ class CounterWindow:
         else:
             self.root.destroy()
 
-    def refresh(self, *_args, keep_selection=False):
-        selected = self.tree.selection() if keep_selection else ()
-        scroll = self.tree.yview()[0] if keep_selection else 0
-        self.results = {str(row["id"]): row for row in self.catalog.search(self.query.get()[:240])}
-        self.result_order = list(self.results)
-        self.can_label = self.catalog.labels_enabled()
-        self.marked = self.catalog.selected_label_ids()
-        children = self.tree.get_children()
-        if children:
-            self.tree.delete(*children)
-        for item, row in self.results.items():
-            self.tree.insert("", "end", iid=item, values=(
-                row["name"], format_price(row["price_ars"]), SALE_UNITS[row["sale_unit"]],
-                row["legacy_plu_codes"] or row["plu"] or "Sin PLU",
-                "" if row["active"] else "Inactivo", self.checkbox_value(row),
-            ), tags=() if row["active"] else ("inactive",))
-        first = selected[0] if selected and selected[0] in self.results else next(iter(self.results), None)
-        if first:
-            self.tree.selection_set(first)
-            self.tree.focus(first)
-        self.tree.yview_moveto(scroll)
-        self.queue_visible_rows()
-        self.update_mark_buttons()
-        self.show_catalog_status()
-        if self.revision and not self.revision.is_sales and self.revision.profile == TEST_PROFILE:
-            self.transition_button.pack(side="right", padx=(8, 0))
-        else:
-            self.transition_button.pack_forget()
+    # Venta -----------------------------------------------------------------
+    def open_cart(self, _event=None):
+        if self.cart_window is None:
+            try:
+                if self.draft_store is None:
+                    self.draft_store = DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME))
+                    self.arca.outbox = SaleOutbox(self.draft_store)
+                cart = DraftCart(self.draft_store)
+            except (DraftError, sqlite3.Error) as error:
+                messagebox.showerror("Pedido", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",
+                                     parent=self.root)
+                return "break"
+            self.cart_window = SalePanel(self.body, self.catalog, cart, self.arca, intake=self.open_intake)
+            self.cart_window.pack(fill="both", expand=True)
+        self.cart_window.show()
+        return "break"
 
-    def show_catalog_status(self):
-        if self.revision:
-            date = datetime.fromisoformat(self.revision.generated_at).astimezone()
-            name = "Catálogo de venta" if self.revision.is_sales else f"Catálogo {self.revision.profile}"
-            status = (f"{len(self.results)} resultados · {name} v{self.revision.schema_version} "
-                      f"· {self.revision.revision[:8]} · actualizado {date:%d/%m/%Y %H:%M}")
-            if self.sync_failed or datetime.now(timezone.utc) - (self.last_verified or date) >= STALE_AFTER:
-                status += " · Datos posiblemente antiguos"
-            self.status.configure(text=status)
-        else:
-            self.status.configure(text="Esperando catálogo. También podés importar un archivo.")
+    def escape(self, _event=None):
+        if self.cart_window is not None and self.root.focus_get() is not None:
+            focus = self.root.focus_get()
+            if focus.winfo_toplevel() is self.root:
+                return self.cart_window.clear_search()
 
-    def results_scrolled(self, first, last):
-        self.scroll.set(first, last)
-        self.queue_visible_rows()
+    def open_intake(self, kind, **kwargs):
+        if self.intake_window is None:
+            self.intake_window = self.arca.intake_window = IntakeWindow(self)
+        self.intake_window.show(kind, **kwargs)
 
-    def queue_visible_rows(self, *_args):
-        if self.visible_refresh is None:
-            self.visible_refresh = self.root.after_idle(self.update_visible_rows)
-
-    def update_visible_rows(self):
-        self.visible_refresh = None
-        if not self.result_order or not self.tree.winfo_ismapped():
+    def catalog_shortage(self):
+        row = self.cart_window.selected_row() if self.cart_window else None
+        product = self.catalog.sale_product(row["id"]) if row is not None else None
+        if product is None or not product["active"]:
+            messagebox.showinfo("Avisar faltante", "Elegí un producto activo en la grilla (con ↓ o un clic derecho).",
+                                parent=self.root)
             return
-        first, last = self.tree.yview()
-        size = len(self.result_order)
-        top = min(round(first * size), size - 1)
-        first_row = self.tree.bbox(self.result_order[top])
-        if first_row:
-            # Treeview scrolls by rows and needs room to display at least one complete row.
-            body_height = self.tree.winfo_height() - first_row[1] - 2
-            width_limit = self.tree.winfo_width() // 3 - PHOTO_COLUMN_PADDING
-            thumbnail_size = max(1, min(THUMBNAIL_SIZE, width_limit, body_height - PHOTO_ROW_PADDING))
-            if thumbnail_size != self.thumbnail_size:
-                self.thumbnail_size = thumbnail_size
-                self.photo_cache.clear()
-                ttk.Style(self.root).configure("Catalog.Treeview", rowheight=thumbnail_size + PHOTO_ROW_PADDING)
-                self.tree.column("#0", width=thumbnail_size + PHOTO_COLUMN_PADDING)
-        visible = self.result_order[max(0, top - 1):ceil(last * size) + 1]
-        missing = [int(item) for item in visible if item not in self.photo_cache]
-        blobs = self.catalog.thumbnails(missing)
-        name_width = self.tree.column("name", "width") - NAME_CELL_PADDING
-        for item in visible:
-            if item not in self.photo_cache:
-                self.photo_cache[item] = self.make_photo(blobs.get(int(item)))
-            self.photo_cache.move_to_end(item)
-            photo = self.photo_cache[item]
-            self.tree.item(item, image=(photo,) if photo else (), text="" if photo else "Sin foto")
-            self.tree.set(item, "name", self.fit_name(self.results[item]["name"], name_width))
-        while len(self.photo_cache) > max(THUMBNAIL_CACHE_SIZE, len(visible)):
-            self.photo_cache.popitem(last=False)
-
-    def fit_name(self, name: str, width: int) -> str:
-        measure = self.catalog_font.measure
-        if measure(name) <= width:
-            return name
-        ellipsis = "…"
-        prefixes = range(len(name))
-        end = bisect_right(prefixes, width, key=lambda length: measure(name[:length] + ellipsis)) - 1
-        return name[:end].rstrip() + ellipsis if end >= 0 else ""
-
-    def make_photo(self, blob: bytes | None):
-        image = read_photo(blob)
-        if image is None:
-            return None
-        side = self.thumbnail_size
-        scale = side / max(image.size)
-        size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
-        image = image.resize(size, Image.Resampling.LANCZOS)
-        tile = Image.new("RGBA", (side, side))
-        tile.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
-        return ImageTk.PhotoImage(tile, master=self.root)
+        self.open_intake("restock", product=product)
 
     def open_labels(self):
         if not self.catalog.labels_enabled():
@@ -309,88 +317,11 @@ class CounterWindow:
             return
         if self.labels is None or not self.labels.winfo_exists():
             self.labels = LabelWindow(self.root, self.catalog, print_connection=self.label_connection,
-                                      on_queue_changed=self.refresh_checks)
+                                      on_queue_changed=lambda: None)
         self.labels.deiconify()
         self.labels.lift()
 
-    def checkbox_value(self, row):
-        if self.can_label and row["active"]:
-            if row["id"] in self.marked:
-                return CHECKED
-            if row["price_ars"] is not None:
-                return UNCHECKED
-        return UNAVAILABLE
-
-    def click_result(self, event):
-        region = self.tree.identify_region(event.x, event.y)
-        item = self.tree.identify_row(event.y)
-        if region not in ("tree", "cell") or item not in self.results:
-            return
-        column = self.tree.identify_column(event.x)
-        if column == "#0":
-            row = self.results[item]
-            image = read_photo(self.catalog.thumbnail(row["id"]))
-            if image is None:
-                return
-            self.select_result(item)
-            if self.photo_window is not None and self.photo_window.winfo_exists():
-                self.photo_window.destroy()
-            price = self.tree.bbox(item, "price")
-            plu = self.tree.bbox(item, "plu")
-            table_left = self.tree.winfo_rootx()
-            protected_columns = (table_left + price[0], table_left + plu[0] + plu[2]) if price and plu else None
-            self.photo_window = PhotoWindow(self.root, row["name"], image, protected_columns=protected_columns)
-            return "break"
-        if self.tree.column(column, "id") == "labels":
-            self.select_result(item)
-            return self.toggle_selected_label()
-
-    def select_result(self, item):
-        self.tree.focus_set()
-        self.tree.focus(item)
-        self.tree.selection_set(item)
-
-    def toggle_selected_label(self, _event=None):
-        selected = self.tree.selection()
-        if selected:
-            row = self.results[selected[0]]
-            value = self.checkbox_value(row)
-            if value != UNAVAILABLE:
-                self.set_label_selection([row["id"]], selected=value == UNCHECKED)
-        return "break"
-
-    def mark_results(self, selected):
-        value = UNCHECKED if selected else CHECKED
-        ids = [row["id"] for row in self.results.values() if self.checkbox_value(row) == value]
-        self.set_label_selection(ids, selected=selected)
-
-    def set_label_selection(self, ids, *, selected):
-        if not ids:
-            return
-        try:
-            self.catalog.set_labels_selected(ids, selected)
-        except (CatalogError, sqlite3.Error) as exc:
-            messagebox.showerror("Etiquetas", str(exc), parent=self.root)
-        else:
-            self.refresh_checks()
-            if self.labels is not None and self.labels.winfo_exists():
-                self.labels.refresh()
-
-    def refresh_checks(self):
-        marked = self.catalog.selected_label_ids()
-        changed = self.marked ^ marked
-        self.marked = marked
-        for product_id in changed:
-            item = str(product_id)
-            if item in self.results:
-                self.tree.set(item, "labels", self.checkbox_value(self.results[item]))
-        self.update_mark_buttons()
-
-    def update_mark_buttons(self):
-        values = {self.checkbox_value(row) for row in self.results.values()}
-        self.mark_button.state(["!disabled"] if UNCHECKED in values else ["disabled"])
-        self.unmark_button.state(["!disabled"] if CHECKED in values else ["disabled"])
-
+    # Catálogo --------------------------------------------------------------
     def import_catalog(self):
         if self.sync_job is not None:
             return
@@ -410,19 +341,18 @@ class CounterWindow:
             self.catalog_changed()
             text = "Se guardó el catálogo en esta computadora." if applied else "El catálogo ya está actualizado."
             messagebox.showinfo("Importar catálogo", text, parent=self.root)
-        self.search.focus_set()
 
     def catalog_changed(self, *, background=False):
         revision = self.catalog.revision()
-        if revision != self.revision:
-            self.photo_cache.clear()
+        if revision != self.revision and self.cart_window is not None:
+            self.cart_window.grid_view.clear_photos()
+            self.cart_window.line_photos.clear()
         if not background or revision != self.revision:
             self.revision = revision
             self.refresh(keep_selection=background)
             if self.labels is not None and self.labels.winfo_exists():
                 self.labels.refresh()
-            if self.cart_window is not None and self.cart_window.winfo_viewable():
-                self.cart_window.refresh_search(keep_selection=True)
+            if self.cart_window is not None:
                 self.cart_window.refresh_categories()
 
     def scheduled_sync(self):
@@ -431,7 +361,7 @@ class CounterWindow:
 
     def stop_scheduling(self, event):
         if event.widget is self.root:
-            for callback in (self.sync_timer, self.sync_poll, self.visible_refresh):
+            for callback in (self.sync_timer, self.sync_poll, self.pill_timer):
                 if callback is not None:
                     self.root.after_cancel(callback)
 
@@ -440,8 +370,8 @@ class CounterWindow:
             return
         result = self.sync_job = SimpleQueue()
         self.sync_button.state(["disabled"])
-        self.transition_button.state(["disabled"])
         self.sync_status.configure(text="DYS · Migrando catálogo…" if backup_path else "DYS · Consultando catálogo…")
+        self.show_catalog_status()
 
         def run():
             try:
@@ -465,12 +395,11 @@ class CounterWindow:
             return
         self.sync_job = None
         self.sync_button.state(["!disabled"])
-        self.transition_button.state(["!disabled"])
         checked = datetime.now().astimezone()
-        last_check = f" · revisión {checked:%d/%m %H:%M:%S}"
+        last_check = f" · {checked:%H:%M}"
         if error:
             self.sync_failed = True
-            self.sync_status.configure(text=f"DYS · Sin validar. {error}{last_check}")
+            self.sync_status.configure(text=f"DYS · Sin validar: {error}{last_check}")
             if backup_path:
                 messagebox.showerror("Cambio de perfil", error, parent=self.root)
         elif outcome is SyncResult.OTHER_PROFILE:
@@ -484,7 +413,7 @@ class CounterWindow:
             if backup_path:
                 self.sync_status.configure(text=f"DYS · Disponible{last_check}. Respaldo guardado en {backup_path}.")
             else:
-                self.sync_status.configure(text=f"DYS · Disponible por conexión privada{last_check}.")
+                self.sync_status.configure(text=f"DYS · Conexión privada OK{last_check}")
         self.show_catalog_status()
 
     def prepare_profile(self):
@@ -539,46 +468,3 @@ class CounterWindow:
             self.sync_failed = False
             self.catalog_changed()
             self.sync_status.configure(text="DYS · Catálogo restablecido desde el respaldo local.")
-
-    def open_cart(self, _event=None):
-        if self.cart_window is None:
-            try:
-                if self.draft_store is None:
-                    self.draft_store = DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME))
-                    self.arca.outbox = SaleOutbox(self.draft_store)
-                cart = DraftCart(self.draft_store)
-            except (DraftError, sqlite3.Error) as error:
-                messagebox.showerror("Carrito", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",
-                                     parent=self.root)
-                return "break"
-            self.cart_window = CartWindow(self.root, self.catalog, cart, self.arca, intake=self.open_intake)
-        self.cart_window.show()
-        return "break"
-
-    def open_intake(self, kind, **kwargs):
-        if self.intake_window is None:
-            self.intake_window = self.arca.intake_window = IntakeWindow(self)
-        self.intake_window.show(kind, **kwargs)
-
-    def catalog_shortage(self):
-        selection = self.tree.selection()
-        product = self.catalog.sale_product(int(selection[0])) if selection else None
-        if product is None or not product["active"]:
-            self.status.configure(text="Seleccioná una ficha activa del catálogo de venta.")
-            return
-        self.open_intake("restock", product=product)
-
-    def focus_search(self, _event=None):
-        self.search.focus_set()
-        self.search.selection_range(0, "end")
-        return "break"
-
-    def clear_search(self, _event=None):
-        self.query.set("")
-        self.search.focus_set()
-        return "break"
-
-    def focus_results(self, _event=None):
-        if self.tree.selection():
-            self.tree.focus_set()
-        return "break"

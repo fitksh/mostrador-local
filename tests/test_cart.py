@@ -25,7 +25,7 @@ class CartTest(unittest.TestCase):
         self.catalog.import_file(path)
         return snapshot["revision"]
 
-    def test_scanner_ranks_exact_codes_and_keeps_collisions(self):
+    def test_scanner_ranks_exact_codes_and_ignores_scale_plu(self):
         self.load(
             sales_product(10, barcode="000042", legacy_plu_codes=[]),
             sales_product(11, barcode="555555", legacy_plu_codes=[42]),
@@ -35,9 +35,9 @@ class CartTest(unittest.TestCase):
         def hits(query):
             return [(row["id"], row["match_rank"]) for row in self.catalog.search(query, include_internal=True)]
 
-        self.assertEqual(hits("000042"), [(10, 3), (11, 1), (12, 1), (13, 0)])
+        self.assertEqual(hits("000042"), [(10, 3), (13, 0)])
         self.assertEqual(hits("555555"), [(11, 3), (12, 3)])
-        self.assertEqual(hits("42"), [(11, 1), (12, 1), (10, 0), (13, 0)])
+        self.assertEqual(hits("42"), [(10, 0), (13, 0)])
         self.assertEqual(hits("dys-000010"), [(10, 2)])
         self.assertEqual(hits("00004"), [(10, 0), (13, 0)])
         self.assertEqual(self.catalog.search("dys-000010"), [])
