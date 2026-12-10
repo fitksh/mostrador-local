@@ -137,6 +137,7 @@ class Netbook:
         self.client = ArcaClient(Station(name, ORIGIN, token), profile / "sin-ca.pem")
         self.drafts = DraftStore(profile / "mostral.sqlite3")
         self.seq = 0
+        self.business_dates = {}
         self.login()
 
     def login(self):
@@ -156,6 +157,9 @@ class Netbook:
 
     def sell(self, shift_id, amount, *, customer_id=None):
         """Guarda la venta en la cola local exactamente como la deja el cobro de Mostral."""
+        if shift_id not in self.business_dates:
+            shift = self.client.request("GET", f"{CASH_SHIFTS}/{shift_id}", 200, operator_token=self.session.token)
+            self.business_dates[shift_id] = shift["business_date"]
         self.seq += 1
         operation_id, total = str(uuid4()), f"{Decimal(amount):.2f}"
         payments = ([{"method": "on_account", "amount": total}] if customer_id else
@@ -166,7 +170,7 @@ class Netbook:
         if customer_id:
             snapshot["customer_id"] = customer_id
         row = (operation_id, 1, str(self.info.station_id), str(self.info.operator_id), shift_id,
-               str(self.info.cash_register_id), now().date().isoformat(), now().isoformat(), self.seq, total,
+               str(self.info.cash_register_id), self.business_dates[shift_id], now().isoformat(), self.seq, total,
                "0.00" if customer_id else total, "0.00", json.dumps(snapshot))
         with closing(self.drafts.connect()) as db, db:
             save_sale(db, row)
