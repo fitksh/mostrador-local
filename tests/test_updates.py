@@ -16,7 +16,7 @@ from mostrador.install_update import launch_update
 from mostrador.release_signing import sign_release
 from mostrador.updates import (
     CACHE_NAME, CONFIG_NAME, INSTALL_MODE, PAGES_URL, PRODUCTION_CHANNEL_URL, PRODUCTION_PUBLIC_KEY,
-    Release, UpdateChannel, UpdateError, version_key,
+    UPDATE_LOG_NAME, Release, UpdateChannel, UpdateError, version_key,
 )
 
 
@@ -128,6 +128,27 @@ class UpdateTests(unittest.TestCase):
         backup = catalog.backup.call_args
         self.assertEqual(backup.args[0].name, "catalogo.sqlite3")
         self.assertEqual(backup.kwargs, {"verify": True})
+        log = (self.directory / UPDATE_LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("No se pudo verificar el respaldo", log)
+        self.assertIn("El instalador de 0.4.10 confirmó que recibió el control.", log)
+        self.assertNotIn("disk full", log)
+
+    @unittest.skipUnless(sys.platform == "win32", "La instalación usa archivos con bloqueo de Windows.")
+    def test_long_windows_profile_can_download_and_open_the_verified_installer(self):
+        release = self.channel.verify_index(self.sign(mode=INSTALL_MODE))
+        directory = self.directory / ("perfil".ljust(190 - len(str(self.directory)) - 1, "x"))
+        legacy = directory / "preparadas" / release.sha256 / release.filename
+        self.assertGreaterEqual(len(str(legacy)), 260)
+        self.channel.directory = directory
+        self.channel.opener.open.return_value = Response(self.binary)
+
+        prepared = self.channel.download(release, Mock())
+
+        self.assertLess(len(str(prepared)), 260)
+        self.assertTrue(release.matches(prepared))
+        with patch("mostrador.install_update.handoff") as handoff:
+            launch_update(self.directory, Mock(), directory, release, "0.4.9")
+        handoff.assert_called_once_with(self.directory, prepared)
 
     def test_signed_release_can_be_checked_and_downloaded_with_progress(self):
         index = self.sign()
@@ -142,6 +163,9 @@ class UpdateTests(unittest.TestCase):
         progress.assert_called_once_with(len(self.binary), len(self.binary))
         self.assertEqual(self.channel.check(), offered)
         self.assertEqual(self.channel.download(offered, Mock()), prepared)
+        log = (self.directory / UPDATE_LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("Descarga de 0.4.10 verificada", log)
+        self.assertIn("Instalador 0.4.10 ya descargado y verificado", log)
         self.assertEqual([call.args[0].full_url for call in self.channel.opener.open.call_args_list], [
             "https://updates.example.test/windows/latest.json",
             f"https://updates.example.test/windows/v0.4.10/{offered.filename}",
@@ -214,6 +238,23 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(UpdateError, "espacio"):
                 self.channel.download(offered, Mock())
         self.channel.opener.open.assert_not_called()
+
+    def test_download_records_windows_error_code_without_the_error_message(self):
+        offered = self.channel.verify_index(self.sign())
+        error = OSError("ruta privada del perfil")
+        error.winerror = 206
+        with patch("mostrador.updates.staged_file", side_effect=error):
+            with self.assertRaisesRegex(UpdateError, "No se pudo guardar"):
+                self.channel.download(offered, Mock())
+        log = (self.directory / UPDATE_LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("Descarga de 0.4.10 fallida (OSError 206)", log)
+        self.assertNotIn("ruta privada", log)
+
+    def test_unavailable_log_does_not_stop_download(self):
+        offered = self.channel.verify_index(self.sign())
+        (self.directory / UPDATE_LOG_NAME).mkdir()
+        self.channel.opener.open.return_value = Response(self.binary)
+        self.assertTrue(offered.matches(self.channel.download(offered, Mock())))
 
     def test_publisher_rejects_installer_that_does_not_match_build_manifest(self):
         self.sign()

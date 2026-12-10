@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from mostrador.branding import APP_EXE, LEGACY_EXE
 from mostrador.catalog import Catalog, CatalogError
-from mostrador.updates import INSTALL_MODE, Release, UpdateError, version_key
+from mostrador.updates import INSTALL_MODE, Release, UpdateError, log_update, update_error_code, version_key
 from mostrador.windows_process import start_external_process
 
 
@@ -123,11 +123,22 @@ def handoff(root: Path, installer: Path) -> None:
 
 
 def launch_update(root: Path, catalog: Catalog, directory: Path, release: Release, version: str) -> None:
-    import msvcrt
-
     if release.install_mode != INSTALL_MODE or version_key(release.version) <= version_key(version):
         raise UpdateError("El paquete no admite la instalación desde Mostral.")
-    path = directory / "preparadas" / release.sha256 / release.filename
+    log_update(directory, "Instalación solicitada: %s a %s.", version, release.version)
+    try:
+        _launch_verified_installer(root, catalog, directory, release, version)
+    except UpdateError as exc:
+        log_update(directory, "Instalación de %s detenida: %s (%s).",
+                   release.version, str(exc), update_error_code(exc))
+        raise
+    log_update(directory, "El instalador de %s confirmó que recibió el control.", release.version)
+
+
+def _launch_verified_installer(root: Path, catalog: Catalog, directory: Path, release: Release, version: str) -> None:
+    import msvcrt
+
+    path = release.prepared_path(directory)
     # Read sharing prevents writes or replacement until Windows opens the verified file.
     try:
         handle = open_windows_file(path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)

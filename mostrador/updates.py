@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic, time
@@ -26,6 +28,7 @@ CONFIG_NAME = "canal.json"
 CA_NAME = "canal-ca.crt"
 INDEX_NAME = "latest.json"
 CACHE_NAME = "ultimo-manifiesto.json"
+UPDATE_LOG_NAME = "actualizacion.log"
 CACHE_AGE = 60 * 60
 PAGES_URL = "https://fitksh.github.io/mostrador-local/"
 PRODUCTION_CHANNEL_PATH = "estable"
@@ -43,6 +46,29 @@ STABLE_VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9]
 
 class UpdateError(ValueError):
     """Error en el canal o en el instalador recibido."""
+
+
+def log_update(directory: Path, message: str, *args) -> None:
+    # A read-only profile or a full disk must not interrupt the update.
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(directory / UPDATE_LOG_NAME, maxBytes=64 * 1024, backupCount=1,
+                                      encoding="utf-8")
+        try:
+            handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+            record = logging.LogRecord(__name__, logging.INFO, __file__, 0, message, args, None)
+            handler.handle(record)
+        finally:
+            handler.close()
+    except OSError:
+        pass
+
+
+def update_error_code(error: Exception) -> str:
+    # Exception messages may contain channel URLs or paths from the Windows profile.
+    cause = error.__cause__ or error
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    return f"{type(cause).__name__} {code}" if isinstance(code, int) else type(cause).__name__
 
 
 def version_key(value: str) -> tuple[int, int, int]:
@@ -131,6 +157,10 @@ class Release:
                 )
         except FileNotFoundError:
             return False
+
+    def prepared_path(self, directory: Path) -> Path:
+        # Keep the Windows path short. Verification still uses all 64 hex digits.
+        return directory / "preparadas" / self.sha256[:16] / self.filename
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -251,17 +281,18 @@ class UpdateChannel:
     def download(self, release: Release, progress) -> Path:
         if version_key(release.version) <= self.current_version:
             raise UpdateError("Solo se puede preparar una versión superior a la instalada.")
-        folder = self.directory / "preparadas" / release.sha256
-        folder.mkdir(parents=True, exist_ok=True)
-        destination = folder / release.filename
-        if release.matches(destination):
-            return destination
-        if shutil.disk_usage(folder).free < release.size:
-            raise UpdateError("No hay espacio suficiente para descargar el instalador.")
-
+        destination = release.prepared_path(self.directory)
+        log_update(self.directory, "Preparación del instalador %s iniciada.", release.version)
         received = 0
         checksum = hashlib.sha256()
         try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if release.matches(destination):
+                log_update(self.directory, "Instalador %s ya descargado y verificado.", release.version)
+                return destination
+            if shutil.disk_usage(destination.parent).free < release.size:
+                raise UpdateError("No hay espacio suficiente para descargar el instalador.")
+
             with staged_file(destination, ".part") as temporary:
                 for block in self.blocks(f"v{release.version}/{release.filename}", release.size, 180):
                     temporary.write(block)
@@ -271,5 +302,10 @@ class UpdateChannel:
                 if received != release.size or checksum.hexdigest() != release.sha256:
                     raise UpdateError("El tamaño o la huella del instalador no coincide con el manifiesto.")
         except (OSError, HTTPException) as exc:
+            log_update(self.directory, "Descarga de %s fallida (%s).", release.version, update_error_code(exc))
             raise UpdateError("No se pudo guardar el instalador completo.") from exc
+        except UpdateError as exc:
+            log_update(self.directory, "Descarga de %s fallida: %s", release.version, str(exc))
+            raise
+        log_update(self.directory, "Descarga de %s verificada (%d bytes).", release.version, received)
         return destination
