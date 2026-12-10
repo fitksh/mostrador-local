@@ -53,24 +53,29 @@ class RecoveryPlan:
 
 def build_plan(drafts, cutoff):
     """Lista, sin modificar nada, lo que ARCA confirmó después de la copia restaurada."""
-    cutoff = normalize_cutoff(cutoff)
     with closing(drafts.connect()) as db:
-        sales = db.execute("""
-            SELECT s.occurred_at, s.operation_id, s.shift_id, s.cash_register_id, s.business_date, q.command
-            FROM local_sale s JOIN sale_outbox q USING (operation_id)
-            WHERE q.state = 'confirmed' AND q.received_at >= ? AND q.command IS NOT NULL
-        """, (cutoff,)).fetchall()
-        payments = db.execute("""
-            SELECT operation_id, command FROM credit_operation
-            WHERE kind = 'credit_payment' AND received_at >= ?
-        """, (cutoff,)).fetchall()
-        pending = db.execute("SELECT count(*) FROM sale_outbox WHERE state = 'pending'").fetchone()[0]
-        known = db.execute("""
-            SELECT shift_id, cash_register_id, business_date, min(occurred_at) FROM local_sale GROUP BY shift_id
-        """).fetchall()
+        db.execute("BEGIN")
+        plan, _ = _build_plan(db, normalize_cutoff(cutoff))
+    return plan
+
+
+def _build_plan(db, cutoff):
+    sales = db.execute("""
+        SELECT s.occurred_at, s.operation_id, s.shift_id, q.command
+        FROM local_sale s JOIN sale_outbox q USING (operation_id)
+        WHERE q.state = 'confirmed' AND q.received_at >= ? AND q.command IS NOT NULL
+    """, (cutoff,)).fetchall()
+    payments = db.execute("""
+        SELECT operation_id, command FROM credit_operation
+        WHERE kind = 'credit_payment' AND received_at >= ?
+    """, (cutoff,)).fetchall()
+    pending = db.execute("SELECT count(*) FROM sale_outbox WHERE state = 'pending'").fetchone()[0]
+    known = db.execute("""
+        SELECT shift_id, cash_register_id, business_date, min(occurred_at) FROM local_sale GROUP BY shift_id
+    """).fetchall()
     operations, shifts = [], {}
     registers = {shift: (register, business_date, first) for shift, register, business_date, first in known}
-    for occurred, operation_id, shift_id, register, business_date, command in sales:
+    for occurred, operation_id, shift_id, command in sales:
         operations.append(Operation(normalize_cutoff(occurred), "sale", operation_id, shift_id, json.loads(command)))
         shifts[shift_id] = registers[shift_id]
     for operation_id, serialized in payments:
@@ -79,7 +84,7 @@ def build_plan(drafts, cutoff):
                                     command["shift_id"], command))
         shifts.setdefault(command["shift_id"], registers.get(command["shift_id"]))
     operations.sort(key=lambda op: (op.occurred_at, op.operation_id))
-    return RecoveryPlan(cutoff, operations, pending, shifts)
+    return RecoveryPlan(cutoff, operations, pending, shifts), registers
 
 
 PLAN_FORMAT = "mostral-recovery/1"
@@ -92,22 +97,22 @@ def export_plan(drafts, cutoff, *, include_pending=True):
     para que no dependan de una sesión que cubra su hora. La netbook las sigue teniendo en su cola: al volver
     a sincronizar, ARCA responde con el recibo importado y no se duplican.
     """
-    plan = build_plan(drafts, cutoff)
+    with closing(drafts.connect()) as db:
+        # A background confirmation must be visible in both queries or in neither.
+        db.execute("BEGIN")
+        plan, registers = _build_plan(db, normalize_cutoff(cutoff))
+        pending = db.execute("""
+            SELECT s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
+                   s.station_sale_seq, s.total, s.snapshot, q.command
+            FROM local_sale s JOIN sale_outbox q USING (operation_id)
+            WHERE q.state = 'pending' ORDER BY s.occurred_at, s.station_sale_seq
+        """).fetchall() if include_pending else []
     operations = [dict(kind=op.kind, operation_id=op.operation_id, command=op.command) for op in plan.operations]
     shifts = dict(plan.shifts)
-    if include_pending:
-        with closing(drafts.connect()) as db:
-            pending = db.execute("""
-                SELECT s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
-                       s.station_sale_seq, s.total, s.snapshot, q.command, s.cash_register_id, s.business_date
-                FROM local_sale s JOIN sale_outbox q USING (operation_id)
-                WHERE q.state = 'pending' ORDER BY s.occurred_at, s.station_sale_seq
-            """).fetchall()
-            first = dict(db.execute("SELECT shift_id, min(occurred_at) FROM local_sale GROUP BY shift_id").fetchall())
-        for row in pending:
-            command = json.loads(row[8]) if row[8] is not None else _wire_sale(row[:8])
-            operations.append(dict(kind="sale", operation_id=row[0], command=command))
-            shifts.setdefault(row[3], (row[9], row[10], first[row[3]]))
+    for row in pending:
+        command = json.loads(row[8]) if row[8] is not None else _wire_sale(row[:8])
+        operations.append(dict(kind="sale", operation_id=row[0], command=command))
+        shifts.setdefault(row[3], registers[row[3]])
     shift_info = {}
     for shift_id, known in shifts.items():
         register, business_date, opened = known if known else (None, None, None)
