@@ -23,13 +23,13 @@ from uuid import UUID
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mostrador.arca import StationStore
-from mostrador.catalog import Catalog, make_snapshot
+from mostrador.catalog import DATABASE_VERSION, Catalog, make_snapshot
 from mostrador.checkout import CheckoutStore, SaleContext
-from mostrador.drafts import DraftCart, DraftStore
+from mostrador.drafts import OPERATIONS_VERSION, DraftCart, DraftStore
 from mostrador import install_update as updater
 from mostrador.release_signing import sign_release
 from mostrador.ui import CounterWindow
-from mostrador.updates import UpdateChannel, UpdateError
+from mostrador.updates import UPDATE_LOG_NAME, UpdateChannel, UpdateError
 
 
 def digest(path):
@@ -175,6 +175,7 @@ def seed_profile(profile, legacy, old_operations):
     if old_operations:
         with closing(sqlite3.connect(operations)) as db, db:
             db.execute("DROP TABLE catalog_report")
+            db.execute("DROP TABLE IF EXISTS ticket_print")
             db.execute("PRAGMA user_version = 8")
     (profile / "etiquetas.json").write_text('{"encargado":true}', encoding="utf-8")
     (data / "balanza.json").write_text('{"puerto":"SIMULADO"}', encoding="utf-8")
@@ -268,8 +269,12 @@ def main():
             assert processes[0].wait(timeout=55) == 0, (install / "actualizacion.log").read_bytes()
             wait_until(lambda: windows_for(install / "app/Mostral.exe"), "No abrió Mostral desde el instalador")
             assert (install / "app/MostradorLocal.exe").is_file()
-            verify_data(*seeded, catalog_schema=5, operations_schema=9)
-            print("Mostrador Local 0.5.3 a piloto: catálogo 2 a 5, operativa 8 a 9, venta y 3 etiquetas intactas.")
+            verify_data(*seeded, catalog_schema=DATABASE_VERSION, operations_schema=OPERATIONS_VERSION)
+            log = (profile / "actualizaciones" / UPDATE_LOG_NAME).read_text(encoding="utf-8")
+            assert f"Descarga de {args.version} verificada" in log
+            assert f"El instalador de {args.version} confirmó que recibió el control" in log
+            print(f"Mostrador Local 0.5.3 a piloto: catálogo 2 a {DATABASE_VERSION}, "
+                  f"operativa 8 a {OPERATIONS_VERSION}, venta y 3 etiquetas intactas.")
 
         for mode in ("modern", "cut", "failed"):
             with fixture(installer, work / mode, args.previous, legacy=False,
@@ -286,7 +291,7 @@ def main():
                 if mode == "modern":
                     assert process.wait(timeout=55) == 0, (install / "actualizacion.log").read_bytes()
                     wait_until(lambda: windows_for(app), "No abrió el binario piloto")
-                    verify_data(*seeded, catalog_schema=5, operations_schema=9)
+                    verify_data(*seeded, catalog_schema=DATABASE_VERSION, operations_schema=OPERATIONS_VERSION)
                     close_windows(app)
                     wait_for_closed_installation(install)
                     verify_sale_screen(seeded[0])
@@ -296,7 +301,7 @@ def main():
                     previous = subprocess.Popen([app], cwd=install)
                     try:
                         wait_until(lambda: windows_for(app), "La versión anterior no abre los datos posteriores al piloto")
-                        verify_data(*seeded, catalog_schema=5, operations_schema=9)
+                        verify_data(*seeded, catalog_schema=DATABASE_VERSION, operations_schema=OPERATIONS_VERSION)
                         assert DraftStore(seeded[1]).active().total == Decimal("1250")
                     finally:
                         close_windows(app)
@@ -321,7 +326,8 @@ def main():
                     wait_for_closed_installation(install)
                 assert not pending.exists()
                 assert [digest(path) for path in (app, seeded[0].path, seeded[1])] == before
-                verify_data(*seeded, catalog_schema=5, operations_schema=9 if mode == "failed" else 8)
+                verify_data(*seeded, catalog_schema=DATABASE_VERSION,
+                            operations_schema=OPERATIONS_VERSION if mode == "failed" else 8)
                 if mode == "cut":
                     previous = subprocess.Popen([app], cwd=install)
                     try:
