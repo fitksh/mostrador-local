@@ -1037,15 +1037,14 @@ class SalePanel(tk.Frame):
             self.order_changed(f"Pedido {order_number(order)} recuperado.")
 
 
-_FONTS = {}
-
-
 def theme_font(widget):
-    key = str(widget.winfo_toplevel())
-    if key not in _FONTS:
+    # One font per Tk interpreter: a new root (tests, restart) must not reuse a destroyed one.
+    root = widget._root()
+    cached = getattr(root, "_mostral_line_font", None)
+    if cached is None:
         from tkinter import font
-        _FONTS[key] = font.Font(root=widget, family=theme.FAMILY, size=10, weight="bold")
-    return _FONTS[key]
+        cached = root._mostral_line_font = font.Font(root=root, family=theme.FAMILY, size=10, weight="bold")
+    return cached
 
 
 CartWindow = SalePanel
