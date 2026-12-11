@@ -4,6 +4,7 @@ import sqlite3
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from mostrador import theme
 from mostrador.cart import CartError, money
 from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos
 from mostrador.credit_checkout import SELL_ON_ACCOUNT
@@ -35,16 +36,29 @@ class CheckoutDialog(simpledialog.Dialog):
         self.credit_amount = tk.StringVar(self)
         self.credit_identity = tk.StringVar(self)
         if self.context and self.context.offline:
-            ttk.Label(parent, text="Sin conexión a ARCA · Sólo efectivo").pack(anchor="w")
-        ttk.Label(parent, text=f"Total {money(self.order.total)}", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(parent, text=f"Pedido #{self.order.id[:8].upper()}").pack(anchor="w")
+            tk.Label(parent, text="Sin conexión a ARCA · Sólo efectivo", background=theme.AMBER_SOFT,
+                     foreground=theme.AMBER, font=(theme.FAMILY, 10, "bold"), padx=10, pady=6).pack(
+                fill="x", pady=(0, 8))
+        header = ttk.Frame(parent)
+        header.pack(fill="x")
+        ttk.Label(header, text=f"Pedido #{self.order.id[:8].upper()}", style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(header, text=money(self.order.total), font=(theme.FAMILY, 30, "bold"),
+                  foreground=theme.NAVY).pack(anchor="w")
 
-        cash = ttk.Frame(parent)
-        cash.pack(fill="x", pady=(10, 4))
-        ttk.Label(cash, text="Efectivo recibido $").pack(side="left", padx=(0, 6))
-        self.cash_entry = ttk.Entry(cash, textvariable=self.received, width=20)
+        cash = ttk.LabelFrame(parent, text="Efectivo", padding=10)
+        cash.pack(fill="x", pady=(10, 6))
+        row = ttk.Frame(cash)
+        row.pack(fill="x")
+        ttk.Label(row, text="Recibido $", font=(theme.FAMILY, 12)).pack(side="left", padx=(0, 6))
+        self.cash_entry = ttk.Entry(row, textvariable=self.received, width=14, font=(theme.FAMILY, 16, "bold"))
         self.cash_entry.pack(side="left")
-        ttk.Label(parent, textvariable=self.summary, justify="left").pack(anchor="w", pady=(0, 10))
+        quick = ttk.Frame(cash)
+        quick.pack(fill="x", pady=(8, 0))
+        for label, amount in self.quick_amounts():
+            ttk.Button(quick, text=label, command=lambda value=amount: self.received.set(value)).pack(
+                side="left", padx=(0, 6))
+        ttk.Label(parent, textvariable=self.summary, justify="left", font=(theme.FAMILY, 12, "bold")).pack(
+            anchor="w", pady=(0, 10))
 
         credit = ttk.LabelFrame(parent, text="Fiado", padding=8)
         credit.pack(fill="x", pady=(0, 6))
@@ -102,13 +116,33 @@ class CheckoutDialog(simpledialog.Dialog):
     def buttonbox(self):
         buttons = ttk.Frame(self, padding=(5, 0, 5, 5))
         buttons.pack(fill="x")
-        ttk.Button(buttons, text="Volver al carrito", command=self.cancel).pack(side="left")
-        self.confirm_button = ttk.Button(buttons, text="Guardar venta", command=self.save)
+        ttk.Button(buttons, text="Volver al pedido · Esc", command=self.cancel).pack(side="left")
+        self.confirm_button = ttk.Button(buttons, text="Guardar venta", command=self.save,
+                                         style="Big.Success.TButton")
         self.confirm_button.pack(side="right")
         self.bind("<Escape>", self.cancel)
+        self.bind("<Return>", self.confirm_with_enter)
         self.received.trace_add("write", self.render_summary)
         self.credit_amount.trace_add("write", self.render_summary)
         self.render_payments()
+
+    def quick_amounts(self):
+        """Exacto y los billetes siguientes que alcanzan el total, para cobrar con un clic."""
+        total = self.order.total
+        options = [("Exacto", f"{total:.2f}".replace(".", ","))]
+        for bill in (1000, 2000, 5000, 10000, 20000, 50000):
+            value = (total // bill + (1 if total % bill else 0)) * bill
+            label = f"${value:,.0f}".replace(",", ".")
+            if value > total and all(text != label for text, _ in options):
+                options.append((label, str(int(value))))
+            if len(options) == 5:
+                break
+        return options
+
+    def confirm_with_enter(self, _event=None):
+        if "disabled" not in self.confirm_button.state() and self.focus_get() in (self.cash_entry, self):
+            self.save()
+        return "break"
 
     def render_payments(self):
         self.payments.delete(*self.payments.get_children())

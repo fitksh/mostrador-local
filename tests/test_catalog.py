@@ -115,7 +115,7 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(self.db.import_file(self.file))
         reopened = Catalog(self.db.path)
         self.assertFalse(reopened.import_file(self.file))
-        for term in ("CHIA organica", "100 g", "000123", "000042"):
+        for term in ("CHIA organica", "100 g", "000123"):
             self.assertEqual(reopened.search(term)[0]["id"], 42)
         self.assertIsNone(reopened.search("anis")[0]["price_ars"])
         self.assertIsNone(reopened.search("anis")[0]["plu"])
@@ -138,7 +138,7 @@ class CatalogTest(unittest.TestCase):
                 with self.assertRaises(CatalogError):
                     self.db.import_file(self.file)
                 self.assertEqual(self.db.revision().revision, snapshot["revision"])
-                self.assertEqual(self.db.search("42")[0]["price_ars"], 1250)
+                self.assertEqual(self.db.sale_product(42)["price_ars"], 1250)
 
     def test_rollback_after_deleting_previous_rows(self):
         self.write([product(42)])
@@ -163,10 +163,10 @@ class CatalogTest(unittest.TestCase):
         self.write([product(42, price_ars=1400), product(44, category_active=False)], when="2026-11-30T21:00:00-03:00")
         self.assertTrue(self.db.import_file(self.file))
         self.assertEqual([p["id"] for p in self.db.search("")], [42])
-        self.assertFalse(self.db.search("44")[0]["active"])
-        self.assertFalse(self.db.search("43"))
-        self.assertEqual(Catalog(backup).search("42")[0]["price_ars"], 1250)
-        self.assertEqual(self.db.search("42")[0]["price_ars"], 1400)
+        self.assertFalse(self.db.sale_product(44)["active"])
+        self.assertIsNone(self.db.sale_product(43))
+        self.assertEqual(Catalog(backup).sale_product(42)["price_ars"], 1250)
+        self.assertEqual(self.db.sale_product(42)["price_ars"], 1400)
 
     def test_label_queue_compares_catalog_and_keeps_quantities(self):
         self.write([product(42), product(43), product(44, active=False)])
@@ -229,7 +229,7 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(backup.execute("SELECT revision FROM revision").fetchone()[0], previous.revision)
 
-    def test_sales_fields_keep_shared_plu_barcodes_and_block_unpriced_or_inactive_rows(self):
+    def test_sales_fields_ignore_plu_codes_and_block_unpriced_or_inactive_rows(self):
         self.write([
             sales_product(42, legacy_plu_codes=[7, 42], is_web_visible=False, price_ars=1250),
             sales_product(43, legacy_plu_codes=[7], barcode="000007", price_ars=None),
@@ -239,14 +239,15 @@ class CatalogTest(unittest.TestCase):
         ], profile=None)
         self.db.import_file(self.file)
         rows = self.db.search("000007")
-        self.assertEqual([row["id"] for row in rows], [43, 42])
+        self.assertEqual([row["id"] for row in rows], [43])
         self.assertIsNone(rows[0]["price_ars"])
         self.assertFalse(rows[0]["sale_eligible"])
-        self.assertTrue(rows[1]["sale_eligible"])
-        self.assertFalse(rows[1]["is_web_visible"])
-        self.assertEqual(rows[1]["legacy_plu_codes"], "7, 42")
-        self.assertEqual(rows[1]["internal_code"], "DYS-000042")
-        self.assertEqual([row["id"] for row in self.db.search("42")], [42])
+        shared = self.db.sale_product(42)
+        self.assertTrue(shared["sale_eligible"])
+        self.assertFalse(shared["is_web_visible"])
+        self.assertEqual(shared["legacy_plu_codes"], "7, 42")
+        self.assertEqual(shared["internal_code"], "DYS-000042")
+        self.assertNotIn(42, [row["id"] for row in self.db.search("7")])
         self.assertFalse(self.db.search("000044")[0]["sale_eligible"])
         self.assertNotIn(44, [row["id"] for row in self.db.search("")])
         self.assertEqual(self.db.search("sesamo")[0]["sale_mode"], "weight")

@@ -67,10 +67,8 @@ def _draw_shelf_label(draw, row, width, height, margin):
     unit_font = _font(27)
     unit_top = height - margin - _text_size(draw, unit, unit_font)[1]
 
-    plu = "" if row["plu"] is None else str(row["plu"])
-    plu_font = _font(32, True)
-    plu_width, plu_height = _text_size(draw, plu, plu_font)
-    price_width = usable - (plu_width + 18 if plu else 0)
+    # El PLU de la balanza dejó de usarse: la etiqueta muestra sólo nombre, precio y unidad.
+    price_width = usable
     price = format_price(row["price_ars"])
     for size in range(78, 23, -2):
         price_font = _font(size, True)
@@ -107,8 +105,6 @@ def _draw_shelf_label(draw, row, width, height, margin):
         _draw_at(draw, line, name_font, margin, margin + index * line_height)
     _draw_at(draw, price, price_font, margin, price_top)
     _draw_at(draw, unit, unit_font, margin, unit_top)
-    if plu:
-        _draw_at(draw, plu, plu_font, width - margin - plu_width, price_bottom - plu_height)
     return False
 
 
@@ -130,8 +126,6 @@ def _draw_compact_label(draw, row, height, margin, usable):
     name_font, body_font, price_font = _font(26, True), _font(19), _font(42, True)
     name = _wrap(draw, row["name"], name_font, usable)
     footer = f"por {SALE_UNITS[row['sale_unit']]}"
-    if row["plu"] is not None:
-        footer += f"  ·  PLU {row['plu']}"
     blocks = [(name, name_font), ([format_price(row["price_ars"])], price_font), ([footer], body_font)]
     y = margin
     overflow = False

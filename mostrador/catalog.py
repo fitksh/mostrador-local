@@ -440,20 +440,21 @@ class Catalog:
                     raise CatalogError("El producto debe estar activo y tener precio para agregarlo al lote.")
 
     def search(self, query: str, *, include_internal: bool = False):
+        """Busca por nombre, presentación, código de barras o código interno.
+
+        El PLU de la balanza ya no se usa para vender: se conserva en la base sólo como dato histórico.
+        """
         words = normalize(query).split()
         query = query.strip()
-        plu = int(query) if re.fullmatch(r"[0-9]{1,6}", query) else -1
-        exact_plu = "(p.plu = :plu OR EXISTS (SELECT 1 FROM legacy_plu WHERE product_id = p.id AND code = :plu))"
         exact_barcode = "(p.barcode <> '' AND p.barcode = :query)"
         exact_internal = "s.internal_code = :query COLLATE NOCASE" if include_internal else "0"
-        match_rank = f"""CASE WHEN {exact_barcode} THEN 3 WHEN {exact_internal} THEN 2
-            WHEN {exact_plu} THEN 1 ELSE 0 END"""
-        params = {"query": query, "plu": plu}
+        match_rank = f"CASE WHEN {exact_barcode} THEN 3 WHEN {exact_internal} THEN 2 ELSE 0 END"
+        params = {"query": query}
         where = "p.active = 1"
         if words:
             params.update({f"word{i}": word for i, word in enumerate(words)})
             name_match = " AND ".join(f"instr(p.search_text, :word{i}) > 0" for i in range(len(words)))
-            where = f"({name_match}) OR {exact_barcode} OR {exact_internal} OR {exact_plu}"
+            where = f"({name_match}) OR {exact_barcode} OR {exact_internal}"
         with closing(self.connect()) as db:
             return db.execute(f"""
                 {PRODUCT_DETAILS}, {match_rank} AS match_rank {PRODUCT_TABLES}

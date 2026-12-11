@@ -30,12 +30,9 @@ class LabelArtTest(unittest.TestCase):
         price = ink.crop((0, 160, 355, 278)).getbbox()
         self.assertGreater(name[3] - name[1], 55)
         self.assertGreater(price[3] - price[1], 50)
-        code = ink.crop((400, 185, 559, 278)).getbbox()
-        self.assertIsNotNone(code)
-        self.assertLess(code[2] - code[0], 90)
-        self.assertGreaterEqual(code[3] - code[1], 21)
+        # El PLU ya no se imprime aunque la ficha conserve uno.
         without_plu, _ = render_label({**row, "plu": None}, *dimensions)
-        self.assertIsNone(ImageOps.invert(without_plu.convert("L")).crop((400, 185, 559, 278)).getbbox())
+        self.assertEqual(image.tobytes(), without_plu.tobytes())
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lote.zip"

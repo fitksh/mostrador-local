@@ -2,7 +2,7 @@
 
 <img src="mostrador/logo.png" alt="Mostral" width="340">
 
-Buscador instalable para Windows. Consulta una copia local del catálogo de Dulce y Salado por nombre, presentación, PLU o código de barras. La búsqueda y las miniaturas guardadas funcionan sin red y con la Aura desconectada.
+Punto de venta instalable para Windows. Muestra el catálogo de Dulce y Salado con foto, rubros y precio, arma el pedido con lector, balanza o un clic, y cobra en efectivo, electrónico o fiado contra ARCA DyS. La búsqueda y las fotos guardadas funcionan sin red.
 
 Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOST-2). La instalación en la netbook y la carga del catálogo completo se verifican en ese puesto.
 
@@ -10,13 +10,13 @@ Este piloto corresponde a [MOST-2](https://lific.dulceysalado.ar/MOST/issues/MOS
 
 1. Instalá Mostral desde el instalador de Windows x64 y abrilo desde Inicio. La ventana se abre maximizada, con los botones de Windows para minimizar, restaurar y cerrar.
 2. Mostral abre la última copia válida y consulta el catálogo de venta al iniciar, cada 10 minutos y al pulsar **Actualizar catálogo**. Para trabajar sin red también podés usar **Importar catálogo** con un JSON completo. La barra inferior muestra el esquema, la revisión y la fecha del catálogo. Advierte si falla la consulta o han pasado 24 horas desde la última validación o actualización.
-3. Buscá por nombre, presentación, PLU o código de barras. Los códigos de barras conservan los ceros iniciales. La búsqueda devuelve todas las fichas que comparten un PLU y muestra las fichas inactivas con su estado. **Precio pendiente** indica que la ficha carece de un precio apto para venta automática. Usá `Ctrl+F` para volver a buscar y la flecha abajo para ir a los resultados. `Esc` limpia la consulta.
+3. Buscá por nombre, presentación, código interno o código de barras. Los códigos de barras conservan los ceros iniciales. El PLU de la balanza ya no se usa para buscar ni se muestra. La búsqueda muestra las fichas inactivas con su estado. **Precio pendiente** indica que la ficha carece de un precio apto para venta automática. Usá `Ctrl+F` para volver a buscar y la flecha abajo para ir a los resultados. `Esc` limpia la consulta.
    Hacé clic en una foto para abrirla. Usá **Acercar**, **Alejar** o la rueda del mouse para cambiar el zoom y **Ajustar** para volver a ver la foto completa. La vista usa la foto guardada en el catálogo local y funciona sin conexión.
 4. Usá **Guardar respaldo** y elegí un archivo nuevo. Para recuperar las fichas, los precios y las fotos, elegí **Restaurar catálogo** y seleccioná un respaldo de una revisión compatible. Mostral actualiza las tablas del catálogo y conserva la cola de etiquetas y los datos operativos actuales. Comprobá la fecha y revisión en la barra inferior.
 
 Usá la misma cuenta de Windows al actualizar. Los puestos que ya tenían Mostrador Local conservan sus datos, canal y credenciales en el perfil existente. En esos puestos, usá `%LOCALAPPDATA%\Mostrador Local` para las rutas de datos de esta guía.
 
-Los precios sincronizados se usan en el buscador y las etiquetas. El PLU es opcional en ambos. Mostral retiró la programación de la Aura. Si un puesto conserva volcados o registros de la prueba anterior, archivá `datos\balanzas` como evidencia. [Historial de la prueba con la Aura](https://lific.dulceysalado.ar/MOST/issues/MOST-3)
+Los precios sincronizados se usan en la pantalla de venta y en las etiquetas. Las etiquetas ya no imprimen el PLU. Mostral retiró la programación de la Aura. Si un puesto conserva volcados o registros de la prueba anterior, archivá `datos\balanzas` como evidencia. [Historial de la prueba con la Aura](https://lific.dulceysalado.ar/MOST/issues/MOST-3)
 
 ## Preparar la sincronización del catálogo en el puesto
 
@@ -45,15 +45,23 @@ Después de un movimiento en Fiados web, usá **Actualizar cuenta**. Mostral ocu
 
 **Nueva persona…** requiere permiso de alta. Si ARCA encuentra una coincidencia, revisá la identidad en Fiados web. Para un alta sin respuesta, **Reintentar alta** reenvía el mismo comando mientras siga abierta la aplicación y vuelvas a usar el mismo puesto y operador. Si ya la cerraste, buscá a la persona antes de iniciar un alta. Los movimientos de deuda se gestionan en Fiados web.
 
-## Armar el carrito
+## Pantalla de venta
 
-Abrí **Carrito · F2**. Con el foco en **Buscar**, escaneá un código de barras con un lector configurado como teclado y sufijo Enter. También podés escribir el código interno o el PLU y pulsar Enter. Mostral respeta los ceros del código de barras y pide elegir una ficha cuando el mismo código tiene varias coincidencias. Para buscar por nombre o presentación, usá la flecha abajo y Enter sobre el resultado. `Ctrl+F` devuelve el foco a **Buscar**.
+Mostral abre directamente la pantalla de venta, en tres columnas:
 
-Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisión del catálogo. Si volvés a cargar la misma ficha vendida por unidad de la misma revisión, suma una unidad. **Cantidad…** o Enter sobre un renglón permite corregir unidades. **Quitar** o Supr elimina el renglón seleccionado y `Ctrl+Z` deshace cambios.
+- **Rubros** a la izquierda: un clic filtra la grilla. **Todos los productos** la vuelve a mostrar completa.
+- **Productos** en el centro: tarjetas con foto, nombre, precio y unidad. Un clic agrega el producto al pedido. El ícono ⤢ abre la foto ampliada y el clic derecho ofrece ver foto, asignar una tecla favorita o avisar un faltante. Las fichas por peso llevan la marca **Por peso**.
+- **Pedido** a la derecha: cada línea muestra la foto chica, el precio unitario, los botones − y + para la cantidad y el tacho para quitarla. Debajo están el total, **Cobrar · F4**, **Pausar pedido** y **Cancelar pedido…**. **Pausados** y **↶ Deshacer** quedan en el encabezado del pedido.
 
-En **Favoritos**, asigná la ficha seleccionada a una tecla entre `F5` y `F8`. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
+Con el foco en el buscador, escaneá un código de barras con un lector configurado como teclado y sufijo Enter. También podés escribir el código interno y pulsar Enter. Si la búsqueda deja un solo producto, Enter lo agrega. La flecha abajo pasa a la grilla, las flechas recorren las tarjetas y Enter agrega la elegida. Cualquier letra que escribas en la grilla vuelve al buscador. `F2` o `Ctrl+F` devuelven el foco al buscador y `Esc` lo limpia.
 
-Con `F3` accedés a **Venta rápida**. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes.
+Cada alta toma una copia de la ficha, el rubro, el precio, la base y la revisión del catálogo. Si volvés a cargar la misma ficha vendida por unidad de la misma revisión, suma una unidad. Con una línea elegida, `+` y `-` cambian la cantidad, un clic en el número permite escribirla y Supr la quita. `Ctrl+Z` deshace el último cambio.
+
+La barra superior muestra el estado del catálogo, la conexión con ARCA y las ventas sin enviar. Un clic en cada indicador abre su detalle. **Fiados**, **Historial** y **Caja** están a la derecha y el resto de las funciones en **☰ Más**: venta rápida, pedidos pausados, pagos y facturas, envío de ventas, sesión de ARCA, altas y faltantes, etiquetas y catálogo (actualizar, importar, respaldar y restaurar).
+
+Con clic derecho sobre un producto, asignalo a una tecla entre `F5` y `F8`. **★ Favoritos** lista las asignaciones y permite quitarlas. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
+
+Con `F3` se abre **Venta rápida** en el panel del pedido. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes.
 
 ### Pausar y recuperar pedidos
 
@@ -121,7 +129,7 @@ El catálogo de venta se verifica al abrir Mostral, cada diez minutos y con **Ac
 
 Marcá la casilla de la última columna para incluir un producto en el lote. Con **Marcar resultados** podés incluir todos los productos activos con precio de la búsqueda actual. **Desmarcar resultados** excluye los marcados de esa búsqueda. Usá la barra espaciadora para cambiar la casilla de la fila seleccionada. Las marcas se conservan al cambiar de búsqueda.
 
-En **Etiquetas**, **Buscar productos** consulta el catálogo por nombre, presentación, PLU o código de barras y permite agregar copias al lote. **Por imprimir** lista solo los productos con copias guardadas. Ahí podés ajustar cantidades o quitar un producto del lote. La primera importación queda como base y las siguientes agregan altas y cambios de nombre, unidad, precio o PLU, con las cantidades ya elegidas.
+En **Etiquetas**, **Buscar productos** consulta el catálogo por nombre, presentación o código de barras y permite agregar copias al lote. **Por imprimir** lista solo los productos con copias guardadas. Ahí podés ajustar cantidades o quitar un producto del lote. La primera importación queda como base y las siguientes agregan altas y cambios de nombre, unidad, precio o PLU, con las cantidades ya elegidas.
 
 La vista previa, la impresión y los PNG usan la misma plantilla a 203 dpi. Elegí el ancho y el alto según el rollo, guardá las cantidades y elegí la conexión de la B3S_P en **Etiquetas**.
 
@@ -178,7 +186,7 @@ Desde la 0.5.8, Mostral trae el canal y su clave pública incorporados. Busca ac
 
 Al confirmar, Mostral vuelve a verificar el instalador y guarda una copia comprobada del catálogo en `actualizaciones\respaldos`. El instalador espera a que cierre Mostral. Antes de actualizar una instalación existente, guarda el catálogo y la base operativa cerrados en `actualizacion-pendiente` y conserva ahí la carpeta anterior del programa. La versión nueva tiene 30 segundos para abrir ambas bases y preparar el buscador. El instalador confirma el cambio antes de que se habiliten la atención y las tareas en segundo plano. Si el arranque falla, repone el programa y las bases y vuelve a abrir la versión anterior. Consultá `actualizacion.log`, junto a `app`.
 
-La instalación usa el perfil de la misma cuenta de Windows. Si `%LOCALAPPDATA%\Mostrador Local\datos` contiene `catalogo.sqlite3` u `operativa.sqlite3`, el puesto sigue usando `%LOCALAPPDATA%\Mostrador Local`. Los demás usan `%LOCALAPPDATA%\Mostral`. En ese perfil se conservan la configuración del puesto, las ventas pendientes y los pedidos en `operativa.sqlite3`, y el catálogo y las etiquetas en `catalogo.sqlite3`. Mostral conserva el PLU para consulta y etiquetas. La conexión con la Aura se limita a leer el peso neto en P_PESO.
+La instalación usa el perfil de la misma cuenta de Windows. Si `%LOCALAPPDATA%\Mostrador Local\datos` contiene `catalogo.sqlite3` u `operativa.sqlite3`, el puesto sigue usando `%LOCALAPPDATA%\Mostrador Local`. Los demás usan `%LOCALAPPDATA%\Mostral`. En ese perfil se conservan la configuración del puesto, las ventas pendientes y los pedidos en `operativa.sqlite3`, y el catálogo y las etiquetas en `catalogo.sqlite3`. Mostral conserva el PLU en la base sólo como dato histórico. La conexión con la Aura se limita a leer el peso neto en P_PESO.
 
 #### Recuperar una instalación
 

@@ -83,12 +83,12 @@ class LabelWindow(tk.Toplevel):
         self.search = ttk.Entry(search_bar, textvariable=self.query, font=("Segoe UI", 11))
         self.search.grid(row=0, column=1, sticky="ew", ipady=2)
         ttk.Button(search_bar, text="Limpiar", command=self.clear_search).grid(row=0, column=2, padx=(6, 0))
-        ttk.Label(search_bar, text="Nombre, presentación, PLU o código de barras").grid(
+        ttk.Label(search_bar, text="Nombre, presentación o código de barras").grid(
             row=1, column=0, columnspan=3, sticky="w", pady=(4, 0),
         )
         self.search_table = self.make_table(self.search_tab, 1, (
-            ("name", "Producto", 180, "w"), ("price", "Precio", 98, "e"),
-            ("plu", "PLU", 56, "center"), ("copies", "Copias", 58, "center"),
+            ("name", "Producto", 236, "w"), ("price", "Precio", 98, "e"),
+            ("copies", "Copias", 58, "center"),
         ))
         self.search_empty = ttk.Label(self.search_tab, text="Sin productos para esta búsqueda.")
         self.search_empty.grid(row=1, column=0)
@@ -208,7 +208,7 @@ class LabelWindow(tk.Toplevel):
     def update_search(self, *_args):
         self.matches = {str(row["id"]): row for row in self.catalog.search(self.query.get()[:240]) if row["active"]}
         self.update_table(self.search_table, {
-            item: (row["name"], format_price(row["price_ars"]), row["plu"] or "—",
+            item: (row["name"], format_price(row["price_ars"]),
                    self.batch[item]["copies"] if item in self.batch else "—") for item, row in self.matches.items()
         })
         if self.matches:
@@ -306,7 +306,7 @@ class LabelWindow(tk.Toplevel):
         elif pending is not None and pending["reason"] == "Cambio":
             status = f"Precio anterior {format_price(pending['previous_price_ars'])}"
         else:
-            status = "Sin PLU" if row["plu"] is None else ""
+            status = ""
         self.warning.configure(text=status)
 
     def save_copies(self, _event=None):
