@@ -49,6 +49,16 @@ class ShiftSummaryTests(unittest.TestCase):
             "Contado $2.895,00 · Diferencia $-5,00",
         ])
 
+    def test_stations_breakdown_when_several(self):
+        data = report(sales_net="15.00")
+        data["stations"] = [{"station_id": "1", "name": "Caja 1", "totals": totals(sales_net="10.00", cash_sales="10.00")},
+                            {"station_id": "2", "name": "Caja 2", "totals": totals(sales_net="5.00")}]
+        self.assertEqual(shift_summary(data, cash=False), [
+            "Ventas netas $15,00",
+            "Puesto Caja 1: ventas $10,00 (efectivo $10,00)",
+            "Puesto Caja 2: ventas $5,00",
+        ])
+
     def test_operators_only_when_several_and_without_cash_lines(self):
         operators = [{"operator_id": "a", "username": "cristi", "totals": totals(sales_net="10.00", cash_sales="10.00")},
                      {"operator_id": "b", "username": "kirchner", "totals": totals(sales_net="5.00")}]

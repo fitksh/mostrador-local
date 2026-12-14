@@ -280,8 +280,11 @@ def shift_summary(report, *, cash=True):
 
 
 def _operator_lines(report):
-    operators = report.get("operators") or []
-    if len(operators) < 2:
-        return []
-    return [_line(f"Operador {row['username']}: ventas", Decimal(row["totals"]["sales_net"]),
-                  ("efectivo", Decimal(row["totals"]["cash_sales"]))) for row in operators]
+    # Los totales de ARCA suman todos los puestos del turno; el desglose aparece cuando hay más de uno.
+    lines = []
+    for key, label, name in (("stations", "Puesto", "name"), ("operators", "Operador", "username")):
+        rows = [row for row in report.get(key) or [] if "totals" in row]
+        if len(rows) > 1:
+            lines.extend(_line(f"{label} {row[name]}: ventas", Decimal(row["totals"]["sales_net"]),
+                               ("efectivo", Decimal(row["totals"]["cash_sales"]))) for row in rows)
+    return lines
