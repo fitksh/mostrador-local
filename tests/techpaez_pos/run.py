@@ -397,6 +397,7 @@ class Circuit:
         assert [totals[field] for field in ("cash_sales", "electronic_sales", "new_debt", "cash_collections", "cash_refunds")] == [
             "1500.00", "300.00", "500.00", "450.00", "50.00",
         ], totals
+        assert "Resumen del turno" in cash.summary.get() and "fiado $500,00" in cash.summary.get(), cash.summary.get()
         self.links["Cristi"].lose = POS_PREFIX + f"cash-shifts/{self.ids['shift']}/close"
         cash_amount(root, cash, "close", "2895")
         assert cash.context()[1] and self.links["Cristi"].lose is None
