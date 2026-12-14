@@ -130,10 +130,10 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(tuple(map(len, self.rows())), (1, 1))
 
     def test_multiple_electronic_payments_without_cash(self):
-        order = self.add_order("30.45")
+        order = self.add_order("3045")
         with self.assertRaisesRegex(CartError, "no superar el saldo"):
-            self.store.start_attempt(order, CONTEXT, "debit", Decimal("30.46"))
-        for method, amount in (("debit", "10.00"), ("credit_card", "10.00"), ("mercado_pago", "10.45")):
+            self.store.start_attempt(order, CONTEXT, "debit", Decimal("3046"))
+        for method, amount in (("debit", "1000"), ("credit_card", "1000"), ("mercado_pago", "1045")):
             self.store.start_attempt(order, CONTEXT, method, Decimal(amount))
             attempt = self.store.attempts(order.id)[-1]
             self.store.resolve_attempt(order, CONTEXT, attempt.id, f"referencia-prueba-{method}")

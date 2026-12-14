@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from tkinter import messagebox, simpledialog, ttk
 
 from mostrador.arca import ArcaProblem
-from mostrador.catalog import format_price
 from mostrador.cart import CartError, money
 from mostrador.checkout import ELECTRONIC_METHODS, ZERO, read_amount, whole_pesos
 from mostrador.credit_checkout import COLLECT_CREDIT, collection_payments
@@ -370,7 +369,7 @@ class FiadosWindow(tk.Toplevel):
         self.account = person
         self.identity.configure(text=account_caption(person))
         now = datetime.now(timezone.utc)
-        self.balance.configure(text=f"Saldo al consultar {now.astimezone():%H:%M:%S}   {format_price(person.balance)}")
+        self.balance.configure(text=f"Saldo al consultar {now.astimezone():%H:%M:%S}   {money(person.balance)}")
         session_ms = int((session.info.expires_at - now).total_seconds() * 1000)
         self.balance_timer = self.after(max(0, min(BALANCE_VALID_MS, session_ms)), self.expire_balance)
         return True
@@ -379,8 +378,7 @@ class FiadosWindow(tk.Toplevel):
         items, self.history_cursor = page
         for movement in items:
             self.history.insert("", "end", values=(movement.day.strftime("%d/%m/%Y"), movement.label,
-                                ("-" if movement.delta < 0 else "") + "$"
-                                + f"{abs(movement.delta):,.2f}".translate(str.maketrans(",.", ".,"))))
+                                money(movement.delta)))
         if not self.history.get_children():
             self.notice.configure(text="Esta cuenta todavía no tiene movimientos.")
 

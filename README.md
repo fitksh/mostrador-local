@@ -61,7 +61,7 @@ La barra superior muestra el estado del catálogo, la conexión con ARCA y las v
 
 Con clic derecho sobre un producto, asignalo a una tecla entre `F5` y `F8`. **★ Favoritos** lista las asignaciones y permite quitarlas. Mostral conserva las asignaciones en el perfil de Windows y revisa la ficha vigente al usar el atajo.
 
-Con `F3` se abre **Venta rápida** en el panel del pedido. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al centavo, mitad hacia arriba, y el total suma esos importes.
+Con `F3` se abre **Venta rápida** en el panel del pedido. Elegí un rubro activo, ingresá un importe mayor que cero y, si hace falta, una descripción. Podés usar coma o punto decimal y hasta dos decimales, sin separador de miles. Mostral agrega el importe al carrito sin crear una ficha de catálogo. Cada renglón se redondea al peso entero, mitad hacia arriba, y el total suma esos importes. Las pesadas también se cobran al peso más cercano. Mostral muestra todos los importes en pesos enteros, sin ",00", y rechaza una pesada que no llega a $1.
 
 ### Pausar y recuperar pedidos
 

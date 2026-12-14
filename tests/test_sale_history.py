@@ -34,10 +34,19 @@ class SaleHistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(CartError, "cantidad"):
             options.correction("return", "Devolución", {1: "151"}, [(1, "150,02", "")])
 
+    def test_partial_weight_of_a_whole_peso_sale_returns_whole_pesos(self):
+        sale = example()
+        sale["lines"][0].update(amount="150.00")
+        sale["total"] = sale["payments"][0]["amount"] = "150.00"
+        options = CorrectionOptions(sale, {1: 150}, {1: Decimal("150.00")}, True)
+        amounts = [replace(options, lines={1: remaining}).amount(1, 50) for remaining in (150, 100, 50)]
+        self.assertEqual(amounts, list(map(Decimal, ("50", "50", "50"))))
+        self.assertEqual(sum(amounts), Decimal("150"))
+
     def test_commercial_preview_excludes_internal_payment_and_customer_data(self):
         sale = example()
         detail = sale_detail(sale)
-        self.assertIn("150 g · Müsli & cacao 🍫 · $150,02", detail)
+        self.assertIn("150 g · Müsli & cacao 🍫 · $150\n", detail)
         self.assertIn(sale["operation_id"], detail)
         self.assertNotIn("referencia-privada", detail)
         self.assertNotIn("customer_id", detail)

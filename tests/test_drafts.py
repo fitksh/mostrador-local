@@ -37,7 +37,7 @@ class DraftTest(unittest.TestCase):
         revision = self.catalog_fixture(catalog, 0, unit, weighed)
         self.cart.add_product(catalog.sale_product(1))
         self.cart.set_quantity(0, 2)
-        self.cart.add_open(1, "Prueba", "0,25", "Acuerdo")
+        self.cart.add_open(1, "Prueba", "25", "Acuerdo")
         first = self.cart.order
         self.cart.pause()
         self.cart.add_weight(product_line(catalog.sale_product(2)), 300)
@@ -54,10 +54,10 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(reopened.order.id, first.id)
         self.assertEqual(reopened.lines, first.lines)
         self.assertEqual(reopened.lines[0].product.catalog_revision, revision)
-        self.assertEqual(reopened.total, Decimal("2500.25"))
+        self.assertEqual(reopened.total, Decimal("2525"))
 
         reopened.remove(0)
-        self.assertEqual(DraftCart(self.store).total, Decimal("0.25"))
+        self.assertEqual(DraftCart(self.store).total, Decimal("25"))
         reopened.undo()
         self.assertEqual(DraftCart(self.store).lines, first.lines)
         reopened.recover(reopened.store.paused()[0])

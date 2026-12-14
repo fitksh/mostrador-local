@@ -129,10 +129,11 @@ class CheckoutDialog(simpledialog.Dialog):
     def quick_amounts(self):
         """Exacto y los billetes siguientes que alcanzan el total, para cobrar con un clic."""
         total = self.order.total
-        options = [("Exacto", f"{total:.2f}".replace(".", ","))]
+        exact = str(int(total)) if total == int(total) else f"{total:.2f}".replace(".", ",")
+        options = [("Exacto", exact)]
         for bill in (1000, 2000, 5000, 10000, 20000, 50000):
             value = (total // bill + (1 if total % bill else 0)) * bill
-            label = f"${value:,.0f}".replace(",", ".")
+            label = money(value)
             if value > total and all(text != label for text, _ in options):
                 options.append((label, str(int(value))))
             if len(options) == 5:
@@ -244,7 +245,7 @@ class CheckoutDialog(simpledialog.Dialog):
             self.credit_amount.set("")
         else:
             due = self.order.total - confirmed_electronic(self.attempts)
-            self.credit_amount.set(f"{due:.2f}" if due > ZERO and due == int(due) else "")
+            self.credit_amount.set(str(int(due)) if due > ZERO and due == int(due) else "")
 
     def choose_account(self):
         chooser = FiadosWindow(self.arca, parent=self, choose=self.set_account)
