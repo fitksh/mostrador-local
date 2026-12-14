@@ -6,8 +6,8 @@ from unittest.mock import Mock, call, patch
 import serial
 
 from mostrador.scale import (
-    READ_TIMEOUT, AuraReader, Sample, ScaleCapture, ScaleConfig, ScaleError, SimulatedAura,
-    open_serial, read_net_grams,
+    READ_TIMEOUT, REOPEN_AFTER, AuraReader, Sample, ScaleCapture, ScaleConfig, ScaleError, SimulatedAura,
+    detected_ports, open_serial, read_net_grams,
 )
 
 
@@ -71,6 +71,46 @@ class AuraTest(unittest.TestCase):
         reader = AuraReader(lambda: connection)
         self.assertIn("Tiempo", reader.sample().message)
         connection.close.assert_called_once_with()
+
+    def test_mute_port_is_reopened_without_replugging(self):
+        mute, alive = Mock(), Mock()
+        for connection in (mute, alive):
+            connection.write.return_value = 1
+        mute.read_until.return_value = b""
+        alive.read_until.return_value = b"\x0200.300\r"
+        connect = Mock(side_effect=[mute, alive])
+        reader = AuraReader(connect)
+        for attempt in range(1, REOPEN_AFTER):
+            self.assertIn("Tiempo", reader.sample().message)
+        self.assertIn("Reabriendo", reader.sample().message)
+        mute.close.assert_called_once_with()
+        self.assertEqual(reader.sample().grams, 300)
+        self.assertEqual(connect.call_count, 2)
+
+    def test_success_resets_failure_count(self):
+        connection = Mock()
+        connection.write.return_value = 1
+        frames = [b""] * (REOPEN_AFTER - 1) + [b"\x0200.300\r"] + [b""] * (REOPEN_AFTER - 1)
+        connection.read_until.side_effect = frames
+        reader = AuraReader(lambda: connection)
+        for _ in frames:
+            reader.sample()
+        connection.close.assert_not_called()
+
+    def test_missing_port_lists_detected_ports(self):
+        reader = AuraReader(Mock(side_effect=serial.SerialException("could not open port 'COM3'")),
+                            lambda: " Puertos detectados: COM4 (USB-SERIAL CH340).")
+        sample = reader.sample()
+        self.assertIsNone(sample.grams)
+        self.assertIn("COM4 (USB-SERIAL CH340)", sample.message)
+        self.assertIsNone(reader.connection)
+
+    def test_detected_ports_describes_windows_ports(self):
+        ports = [Mock(device="COM4", description="USB-SERIAL CH340 (COM4)"), Mock(device="COM1", description="n/a")]
+        with patch("serial.tools.list_ports.comports", return_value=ports):
+            self.assertEqual(detected_ports(), " Puertos detectados: COM1, COM4 (USB-SERIAL CH340 (COM4)).")
+        with patch("serial.tools.list_ports.comports", return_value=[]):
+            self.assertIn("no detecta", detected_ports())
 
     def test_settings_belong_to_each_profile_and_use_explicit_simulator(self):
         with tempfile.TemporaryDirectory() as directory:

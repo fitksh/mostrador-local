@@ -96,6 +96,8 @@ Al cobrar con efectivo o medios electrónicos, **Guardar venta** registra el imp
 
 En el perfil del puesto, guardá `balanza.json` junto a `catalogo.sqlite3`, en `%LOCALAPPDATA%\Mostral\datos` o en el perfil anterior que indica esta guía. Escribí `{"puerto":"COM5"}` con el puerto de ese puesto y reiniciá Mostral. En la Aura seleccioná **P_PESO** por RS-232 con la pantalla normal. Hacé la tara en la balanza. Mostral consulta el peso neto a 9600 baudios, 8N2, con el comando de lectura `P`. [KRETZ-DOC-2](https://lific.dulceysalado.ar/KRETZ/pages/5)
 
+Si el puerto indicado no existe, la tarjeta **Balanza** muestra los puertos COM que detecta Windows con su descripción; poné en `balanza.json` el que corresponde al adaptador de la Aura y reiniciá Mostral. Si la balanza deja de contestar, Mostral reabre el puerto solo después de cinco lecturas fallidas seguidas, sin desenchufar el cable.
+
 Buscá o escaneá la ficha a granel. **Balanza** muestra el peso, el precio por kg o por 100 g, el importe y el estado de la lectura. Con **Buscar** vacío, pulsá Enter cuando indique **Peso estable**. Mostral exige tres lecturas iguales consecutivas y una última lectura de hasta 750 ms. Retirá el producto y esperá **Plato en cero** para habilitar otra pesada, incluso del mismo peso. Para corregir una pesada, quitá el renglón, descargá la balanza y volvé a pesar. Escape cancela la selección para pesar. Los paquetes cerrados configurados por unidad se agregan con el escaneo habitual.
 
 En un perfil de prueba de TechPaez, usá `{"modo":"simulador"}` en `balanza.json`. Elegí el escenario en **Balanza · simulador** y volvé a **Buscar** con `Ctrl+F` para capturar con Enter. El simulador ofrece cero, 300 g, 2 kg, movimiento, trama incompleta, falta de respuesta y desconexión.

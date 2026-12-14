@@ -10,7 +10,8 @@ from mostrador import theme
 from mostrador.cart import money
 from mostrador.catalog import SALE_UNITS
 from mostrador.scale import (
-    POLL_INTERVAL, AuraReader, ScaleCapture, ScaleConfig, ScaleError, SimulatedAura, open_serial,
+    POLL_INTERVAL, AuraReader, ScaleCapture, ScaleConfig, ScaleError, SimulatedAura, detected_ports,
+    open_serial,
 )
 
 
@@ -70,7 +71,7 @@ class ScalePanel(tk.Frame):
                 scenarios.bind("<<ComboboxSelected>>", lambda _: self.change_scenario(simulator, scenarios.get()))
             elif config.port:
                 self.title.set(f"BALANZA · {config.port}")
-                self.reader = AuraReader(lambda: open_serial(config.port))
+                self.reader = AuraReader(lambda: open_serial(config.port), detected_ports)
         if self.reader is not None:
             self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aura")
             self.bind("<Destroy>", self.shutdown)
