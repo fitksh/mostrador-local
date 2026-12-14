@@ -212,7 +212,8 @@ class _Niimbot:
         raise BluetoothPrintError("La NIIMBOT no confirmó el avance de la etiqueta en 25 segundos.")
 
 
-def send_bluetooth(images):
+def send_bluetooth(images, progress=None):
+    # progress(índice, confirmada) avisa antes de enviar cada copia y cuando la impresora la confirma.
     # El protocolo trabaja con anchos redondeados a bytes, sin escalar el diseño.
     pages = [
         (((image.width + 7) // 8 * 8, image.height), tuple(_raster_packets(image)), copies)
@@ -228,10 +229,14 @@ def send_bluetooth(images):
             printer.identify()
             printer.request(0x21, 0x31, "ajustar la densidad", b"\x03")
             printer.request(0x23, 0x33, "seleccionar el rollo con huecos")
-            for size, raster, copies in pages:
+            for index, (size, raster, copies) in enumerate(pages):
                 for _ in range(copies):
+                    if progress is not None:
+                        progress(index, False)
                     printer.print_page(size, raster)
                     confirmed += 1
+                    if progress is not None:
+                        progress(index, True)
     except (OSError, BluetoothPrintError) as exc:
         detail = str(exc).rstrip(".")
         raise BluetoothPrintError(f"{name} confirmó {confirmed} de {total} etiquetas por Bluetooth. {detail}. "

@@ -136,7 +136,7 @@ La vista previa, la impresión y los PNG usan la misma plantilla a 203 dpi. Eleg
 - **USB** requiere un cable de datos y el controlador de impresión de Windows. Mostral envía cada copia como un trabajo separado a la cola de Windows y muestra los números de trabajo.
 - **Bluetooth** requiere emparejar antes una NIIMBOT B3S_P en Windows. Desconectá el cable y la sesión del celular. Con un rollo con huecos, Mostral envía y confirma una copia a la vez directamente con la impresora.
 
-Usá **Imprimir etiquetas** para ambas conexiones. Cuando se completa el envío, las fichas enviadas salen de **Por imprimir**. Si Mostral se cierra durante el envío o la impresora devuelve un error, seleccioná cada renglón marcado **Revisar** y comprobá qué salió antes de habilitar las copias faltantes. Para una reimpresión intencional, agregá la ficha al lote otra vez.
+Usá **Imprimir etiquetas** para ambas conexiones. Mostral descuenta cada copia apenas Windows despacha el trabajo por USB o la impresora la confirma por Bluetooth, y las fichas completas salen de **Por imprimir**. Si la impresora devuelve un error, sólo el producto que se estaba enviando queda marcado **Revisar** con las copias sin confirmar, y los productos siguientes vuelven al lote con sus cantidades. Si Mostral se cierra durante el envío, los productos sin terminar quedan en **Revisar** con las copias que faltaban. Seleccioná cada uno y comprobá en el rollo qué salió antes de habilitar las copias faltantes. Para una reimpresión intencional, agregá la ficha al lote otra vez.
 
 **Exportar ZIP** guarda un PNG por ficha y un `lote.csv` con las copias y la revisión. Las pruebas físicas se registran en [MOST-4](https://lific.dulceysalado.ar/MOST/issues/MOST-4).
 

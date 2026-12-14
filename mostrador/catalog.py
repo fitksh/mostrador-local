@@ -412,6 +412,25 @@ class Catalog:
                        (batch_id,))
             db.execute("DELETE FROM label_dispatch WHERE batch_id = ?", (batch_id,))
 
+    def record_label_printed(self, batch_id, product_id):
+        """Descuenta una copia confirmada para que un corte posterior conserve sólo las faltantes."""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM label_dispatch WHERE product_id = ? AND batch_id = ?",
+                              (product_id, batch_id)).fetchone():
+                return
+            db.execute("UPDATE label_queue SET copies = copies - 1 WHERE product_id = ? AND copies > 0", (product_id,))
+            left = db.execute("SELECT copies FROM label_queue WHERE product_id = ?", (product_id,)).fetchone()
+            if left is None or left[0] == 0:
+                db.execute("DELETE FROM label_queue WHERE product_id = ?", (product_id,))
+                db.execute("DELETE FROM label_dispatch WHERE product_id = ? AND batch_id = ?", (product_id, batch_id))
+
+    def release_labels(self, batch_id, product_ids):
+        """Devuelve al lote, con sus copias, los productos que no llegaron a enviarse."""
+        with closing(self.connect()) as db, db:
+            db.executemany("DELETE FROM label_dispatch WHERE product_id = ? AND batch_id = ?",
+                           ((product_id, batch_id) for product_id in product_ids))
+
     def resolve_label(self, product_id, batch_id, *, reprint):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")

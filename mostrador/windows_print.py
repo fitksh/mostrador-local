@@ -194,7 +194,7 @@ class _WindowsPrinter:
                 raise LabelPrintError("El controlador no respetó una copia por página.")
             return merged
 
-    def send(self, name, port, dimensions, images):
+    def send(self, name, port, dimensions, images, progress=None):
         mode = self.paper_mode(name, *dimensions)
         dc = self.create_dc("WINSPOOL", name, port, mode)
         if not dc:
@@ -206,23 +206,27 @@ class _WindowsPrinter:
             if plane != (width, height, DPI, DPI, width, height, 0, 0):
                 raise LabelPrintError(f"Windows no habilitó el área de impresión de {dimensions[0]} × {dimensions[1]} mm a {DPI} dpi.")
             with self.opened_queue(name) as handle:
-                return self.send_pages(dc, handle, name, images, width, height)
+                return self.send_pages(dc, handle, name, images, width, height, progress)
         finally:
             self.delete_dc(dc)
 
-    def send_pages(self, dc, handle, name, images, width, height):
+    def send_pages(self, dc, handle, name, images, width, height, progress=None):
         info = _BitmapInfo(ct.sizeof(_BitmapInfo), width, -height, 1, 24, 0)
         stride = (width * 3 + 3) // 4 * 4
         total = sum(copies for _, copies in images)
         job_ids = []
         try:
-            for image, copies in images:
+            for index, (image, copies) in enumerate(images):
                 pixels = image.convert("RGB").tobytes("raw", "BGR", stride, 1)
                 for _ in range(copies):
+                    if progress is not None:
+                        progress(index, False)
                     # La B3S_P presentó una franja corrupta en un documento de varias páginas.
                     job_id = self.send_page(dc, info, pixels, width, height)
                     job_ids.append(job_id)
                     self.wait_for_job(handle, job_id)
+                    if progress is not None:
+                        progress(index, True)
         except Exception as error:
             raise LabelPrintError(f"Windows recibió {len(job_ids)} de {total} etiquetas. {error} "
                                   "Revisá el papel y la cola de Windows antes de reenviar.") from error
@@ -272,14 +276,20 @@ class _WindowsPrinter:
             sleep(0.2)
 
 
-def print_label_batch(rows, width_mm, height_mm, *, connection="USB"):
+def print_label_batch(rows, width_mm, height_mm, *, connection="USB", on_progress=None):
+    """Envía el lote. on_progress(fila, confirmada) se llama antes de cada copia y al confirmarla."""
     if not _PRINT_LOCK.acquire(blocking=False):
         raise LabelPrintError("Ya hay un lote de etiquetas en preparación.")
     try:
-        images = [(image, row["copies"]) for row, image in iter_label_images(rows, width_mm, height_mm)]
+        labels = list(iter_label_images(rows, width_mm, height_mm))
+        images = [(image, row["copies"]) for row, image in labels]
+        progress = None
+        if on_progress is not None:
+            def progress(index, confirmed):
+                on_progress(labels[index][0], confirmed)
         if connection == "Bluetooth":
             try:
-                name, copies = send_bluetooth(images)
+                name, copies = send_bluetooth(images, progress)
             except BluetoothPrintError as exc:
                 raise LabelPrintError(str(exc)) from exc
             return PrintReceipt(name, (), copies)
@@ -287,6 +297,6 @@ def print_label_batch(rows, width_mm, height_mm, *, connection="USB"):
             raise LabelPrintError("Elegí USB o Bluetooth para imprimir.")
         printer = _WindowsPrinter()
         name, port = printer.find_printer()
-        return printer.send(name, port, (width_mm, height_mm), images)
+        return printer.send(name, port, (width_mm, height_mm), images, progress)
     finally:
         _PRINT_LOCK.release()

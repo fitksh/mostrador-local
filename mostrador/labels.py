@@ -187,7 +187,7 @@ class LabelWindow(tk.Toplevel):
         self.batch = {str(row["id"]): row for row in self.catalog.labels() if row["copies"] > 0}
         self.notebook.tab(self.batch_tab, text=f"Por imprimir ({len(self.batch)})")
         self.update_table(self.batch_table, {
-            item: (row["name"], format_price(row["price_ars"]), "Revisar" if row["batch_id"] else row["copies"])
+            item: (row["name"], format_price(row["price_ars"]), f"Revisar · {row['copies']}" if row["batch_id"] else row["copies"])
             for item, row in self.batch.items()
         })
         if self.batch:
@@ -340,8 +340,10 @@ class LabelWindow(tk.Toplevel):
         if pending["batch_id"] is None:
             self.change_copies(0)
             return
+        copies = "1 copia" if pending["copies"] == 1 else f"{pending['copies']} copias"
         reprint = messagebox.askyesnocancel(
             "Revisar envío de etiquetas",
+            f"Mostral no confirmó {copies} de este producto. Comprobá en el rollo si alguna salió.\n\n"
             "¿Quedaron etiquetas sin imprimir?\n\nSí: volver a habilitar el renglón y ajustar las copias."
             "\nNo: retirar el renglón del lote.", default=messagebox.CANCEL, parent=self,
         )
@@ -416,11 +418,25 @@ class LabelWindow(tk.Toplevel):
         self.print_status.configure(text=f"Enviando el lote por {connection}…")
 
         def worker():
+            # Cada copia confirmada se descuenta en la base. Ante un error, sólo el producto que se
+            # estaba enviando queda para revisar y los siguientes vuelven al lote con sus copias.
+            started = set()
+
+            def progress(row, confirmed):
+                started.add(row["id"])
+                if confirmed:
+                    self.catalog.record_label_printed(batch_id, row["id"])
+
             try:
-                receipt = print_label_batch(rows, *dimensions, connection=connection)
+                receipt = print_label_batch(rows, *dimensions, connection=connection, on_progress=progress)
                 self.catalog.finish_labels(batch_id)
             except Exception as exc:
-                result.put((None, str(exc)))
+                error = str(exc)
+                try:
+                    self.catalog.release_labels(batch_id, [row["id"] for row in rows if row["id"] not in started])
+                except (CatalogError, sqlite3.Error) as release_error:
+                    error = f"{error}\n\nNo se pudo devolver al lote lo que no se envió: {release_error}"
+                result.put((None, error))
             else:
                 result.put((receipt, None))
 

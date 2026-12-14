@@ -25,7 +25,7 @@ class WindowsPrintTest(unittest.TestCase):
             printer = backend.return_value
             printer.find_printer.return_value = ("NIIMBOT B3S_P", "USB001")
             print_label_batch(rows, 70, 40)
-        name, port, dimensions, images = printer.send.call_args.args
+        name, port, dimensions, images, _progress = printer.send.call_args.args
         self.assertEqual((name, port, dimensions), ("NIIMBOT B3S_P", "USB001", (70, 40)))
         self.assertEqual([(image.size, copies) for image, copies in images], [((559, 320), 1), ((559, 320), 2)])
 
@@ -53,6 +53,15 @@ class WindowsPrintTest(unittest.TestCase):
         driver.abort_doc.assert_called_once_with(1)
         driver.end_doc.assert_called_once_with(1)
         self.assertEqual(driver.start_page.call_count, 2)
+
+    def test_progress_confirms_a_copy_only_after_windows_dispatches_it(self):
+        driver = self.fake_driver()
+        driver.wait_for_job.side_effect = [None, LabelPrintError("El trabajo 43 sigue pendiente en Windows.")]
+        events = []
+        pages = [(Image.new("1", (559, 320)), 1), (Image.new("1", (559, 320)), 2)]
+        with self.assertRaises(LabelPrintError):
+            driver.send_pages(1, 2, "NIIMBOT B3S_P", pages, 559, 320, lambda *event: events.append(event))
+        self.assertEqual(events, [(0, False), (0, True), (1, False)])
 
     def test_stalled_job_stops_before_spooling_remaining_copies(self):
         driver = self.fake_driver()
