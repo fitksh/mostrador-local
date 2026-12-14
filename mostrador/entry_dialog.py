@@ -2,6 +2,7 @@
 
 from tkinter import messagebox, simpledialog, ttk
 
+from mostrador.amount_input import amount_entry
 from mostrador.credentials import CredentialError
 
 
@@ -13,11 +14,13 @@ class EntryDialog(simpledialog.Dialog):
 
     def body(self, parent):
         self.entries = []
-        for index, (label, value, masked) in enumerate(self.fields):
+        for index, (label, value, masked, *options) in enumerate(self.fields):
             ttk.Label(parent, text=label).grid(row=index, column=0, sticky="w", padx=(0, 8))
             entry = ttk.Entry(parent, width=45, show="*" if masked else "")
             entry.insert(0, value)
             entry.grid(row=index, column=1, sticky="ew", pady=3)
+            if "amount" in options:
+                amount_entry(entry)
             self.entries.append(entry)
         return self.entries[0]
 

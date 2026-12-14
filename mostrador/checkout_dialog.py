@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from mostrador import theme
+from mostrador.amount_input import amount_entry
 from mostrador.cart import CartError, money
 from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos
 from mostrador.credit_checkout import SELL_ON_ACCOUNT
@@ -52,6 +53,7 @@ class CheckoutDialog(simpledialog.Dialog):
         ttk.Label(row, text="Recibido $", font=(theme.FAMILY, 12)).pack(side="left", padx=(0, 6))
         self.cash_entry = ttk.Entry(row, textvariable=self.received, width=14, font=(theme.FAMILY, 16, "bold"))
         self.cash_entry.pack(side="left")
+        amount_entry(self.cash_entry, self.received)
         quick = ttk.Frame(cash)
         quick.pack(fill="x", pady=(8, 0))
         for label, amount in self.quick_amounts():
@@ -71,6 +73,7 @@ class CheckoutDialog(simpledialog.Dialog):
         ttk.Label(controls, text="Importe $").pack(side="left", padx=(8, 4))
         self.credit_entry = ttk.Entry(controls, textvariable=self.credit_amount, width=14)
         self.credit_entry.pack(side="left")
+        amount_entry(self.credit_entry, self.credit_amount)
         self.recheck = ttk.Button(controls, text="Revisar ARCA", command=self.recheck_connection)
         self.recheck.pack(side="right", padx=(6, 0))
         ttk.Label(credit, textvariable=self.credit_identity, wraplength=430, justify="left").pack(anchor="w")
@@ -94,7 +97,9 @@ class CheckoutDialog(simpledialog.Dialog):
         self.method.current(0)
         self.method.pack(side="left")
         ttk.Label(self.new_payment, text="Importe $").pack(side="left", padx=(8, 4))
-        ttk.Entry(self.new_payment, textvariable=self.electronic_amount, width=13).pack(side="left")
+        electronic_entry = ttk.Entry(self.new_payment, textvariable=self.electronic_amount, width=13)
+        electronic_entry.pack(side="left")
+        amount_entry(electronic_entry, self.electronic_amount)
         self.register_button = ttk.Button(self.new_payment, text="Registrar intento", command=self.register)
         self.register_button.pack(side="left", padx=(6, 0))
 

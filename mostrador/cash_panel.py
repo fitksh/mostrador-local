@@ -256,14 +256,14 @@ class CashWindow(tk.Toplevel):
         session = self.session
         if session is None:
             return
-        amount = self._form("Abrir turno de caja", (("Fondo inicial $", "", False),), _amount)
+        amount = self._form("Abrir turno de caja", (("Fondo inicial $", "", False, "amount"),), _amount)
         if amount is not None:
             self._submit("open_shift", cash_register_id=str(session.info.cash_register_id), opening_cash=amount)
 
     def move(self, kind):
         title = "Registrar ingreso" if kind == "deposit" else "Registrar retiro"
         shift_id, _, _ = self.context()
-        result = self._form(title, (("Importe $", "", False), ("Motivo", "", False)), _movement)
+        result = self._form(title, (("Importe $", "", False, "amount"), ("Motivo", "", False)), _movement)
         if result is not None:
             amount, reason = result
             self._submit("cash_movement", shift_id=shift_id, kind=kind, amount=amount, reason=reason)
@@ -284,7 +284,7 @@ class CashWindow(tk.Toplevel):
             return
         shift = report["shift"]
         title = f"Confirmar arqueo · Esperado {money(Decimal(shift['expected_cash']))}"
-        amount = self._form(title, (("Efectivo contado $", "", False),), _amount)
+        amount = self._form(title, (("Efectivo contado $", "", False, "amount"),), _amount)
         if amount is not None:
             self._submit("close_shift", shift_id=shift["shift_id"], counted_cash=amount, reviewed=report)
 

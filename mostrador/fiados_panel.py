@@ -5,6 +5,7 @@ import tkinter as tk
 from datetime import datetime, timezone
 from tkinter import messagebox, simpledialog, ttk
 
+from mostrador.amount_input import amount_entry
 from mostrador.arca import ArcaProblem
 from mostrador.catalog import format_price
 from mostrador.cart import CartError, money
@@ -34,6 +35,8 @@ class CollectionDialog(simpledialog.Dialog):
         self.method = ttk.Combobox(parent, values=("Efectivo", *ELECTRONIC_METHODS.values()), state="readonly")
         self.method.current(0)
         self.part = ttk.Entry(parent, width=25)
+        amount_entry(self.amount)
+        amount_entry(self.part)
         self.reference = ttk.Entry(parent, width=25)
         for row, (label, field) in enumerate((
             ("Importe del abono $", self.amount), ("Medio", self.method),
