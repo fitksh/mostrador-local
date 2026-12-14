@@ -256,6 +256,25 @@ class UpdateChannel:
         if previous and fresh and not refresh:
             return previous if version_key(previous.version) > self.current_version else None
 
+        installed = ".".join(map(str, self.current_version))
+        kind = "manual" if refresh else "automática"
+        try:
+            release = self._fetch_index(previous)
+        except UpdateError as exc:
+            cause = f" ({update_error_code(exc)})" if exc.__cause__ else ""
+            log_update(self.directory, "Consulta %s del canal fallida con %s instalada: %s%s",
+                       kind, installed, str(exc), cause)
+            raise
+        version = version_key(release.version)
+        if version > self.current_version:
+            log_update(self.directory, "Consulta %s del canal: %s instalada, %s disponible.",
+                       kind, installed, release.version)
+        else:
+            log_update(self.directory, "Consulta %s del canal: %s instalada, al día (canal %s).",
+                       kind, installed, release.version)
+        return release if version > self.current_version else None
+
+    def _fetch_index(self, previous: Release | None) -> Release:
         for attempt in range(2):
             try:
                 data = b"".join(self.blocks(INDEX_NAME, INDEX_LIMIT, 12))
@@ -269,6 +288,11 @@ class UpdateChannel:
             version == version_key(previous.version) and release != previous
         )):
             raise UpdateError("El canal devolvió una versión anterior o cambió un lanzamiento publicado.")
+        self._save_index(data)
+        return release
+
+    def _save_index(self, data: bytes) -> None:
+        cache = self.directory / CACHE_NAME
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             with staged_file(cache, ".tmp") as temporary:
@@ -276,7 +300,6 @@ class UpdateChannel:
         except OSError:
             # The authenticated response is usable even when Windows cannot save the cache.
             pass
-        return release if version > self.current_version else None
 
     def download(self, release: Release, progress) -> Path:
         if version_key(release.version) <= self.current_version:

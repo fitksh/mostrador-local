@@ -217,6 +217,30 @@ class UpdateTests(unittest.TestCase):
             self.channel.check()
         self.assertEqual(self.channel.opener.open.call_count, 2)
 
+    def test_channel_queries_are_logged_without_urls(self):
+        offered, current = self.sign("0.4.10"), self.sign("0.4.9")
+        self.channel.opener.open.side_effect = [Response(current), Response(offered)]
+        self.assertIsNone(self.channel.check())
+        self.assertIsNone(self.channel.check())  # Fresh cache: no query and no log line.
+        self.assertEqual(self.channel.check(refresh=True).version, "0.4.10")
+        self.channel.opener.open.side_effect = URLError("https://updates.example.test/secreto")
+        with self.assertRaises(UpdateError):
+            self.channel.check(refresh=True)
+        lines = (self.directory / UPDATE_LOG_NAME).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("Consulta automática del canal: 0.4.9 instalada, al día (canal 0.4.9).", lines[0])
+        self.assertIn("Consulta manual del canal: 0.4.9 instalada, 0.4.10 disponible.", lines[1])
+        self.assertIn("Consulta manual del canal fallida con 0.4.9 instalada: "
+                      "No se pudo consultar el canal de actualizaciones. (URLError)", lines[2])
+        self.assertNotIn("example.test", "\n".join(lines))
+
+    def test_rejected_channel_response_is_logged(self):
+        self.channel.opener.open.return_value = Response(self.sign(key=Ed25519PrivateKey.generate()))
+        with self.assertRaisesRegex(UpdateError, "firma"):
+            self.channel.check()
+        log = (self.directory / UPDATE_LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("Consulta automática del canal fallida con 0.4.9 instalada: La firma del manifiesto no es válida.", log)
+
     def test_bad_and_interrupted_downloads_leave_no_installer_or_partial_file(self):
         offered = self.channel.verify_index(self.sign())
         for data in (self.binary[:-1], b"x" * len(self.binary), self.binary + b"x"):
