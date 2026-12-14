@@ -113,8 +113,7 @@ class Circuit:
             pending_job(root, panel)
             assert panel.online_session, panel.summary.get()
             if select:
-                panel.use_shift()
-                assert panel.selected_shift is not None
+                assert panel.selected_shift is not None, panel.summary.get()
             database = panel.outbox.drafts.path.resolve()
             assert database.is_relative_to(self.profiles[name].resolve())
             scenario(root, app)
@@ -148,7 +147,7 @@ class Circuit:
         current = cash.session.info.active_cash_shift
         assert current, cash.message.get()
         self.ids["shift"] = str(current.shift_id)
-        app.arca.use_shift()
+        assert app.arca.selected_shift == current, "La sesión no tomó sola el turno recién abierto"
         cash.withdraw()
 
         cart = self.cart(app)
@@ -414,6 +413,7 @@ class Circuit:
         assert cash.report["shift"]["expected_cash"] == "700.00" and cash.report["totals"]["cash_sales"] == "0.00"
         self.ids["new_shift"] = cash.report["shift"]["shift_id"]
         assert self.ids["new_shift"] != self.ids["shift"]
+        assert str(app.arca.selected_shift.shift_id) == self.ids["new_shift"], "La sesión no tomó el turno nuevo"
         print("ARQUEO: $2.900 esperados, $2.895 contados, diferencia −$5; turno nuevo con $700 y ventas en cero.", flush=True)
 
     def check_server(self):

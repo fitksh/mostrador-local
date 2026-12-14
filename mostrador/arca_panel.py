@@ -1,4 +1,4 @@
-"""Tk controls for choosing an ARCA station, operator and active cash shift."""
+"""Tk controls for choosing an ARCA station and operator; the drawer's open cash shift applies by itself."""
 
 import sqlite3
 import tkinter as tk
@@ -25,6 +25,7 @@ from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
 CHECK_INTERVAL_MS = 30_000
 SALES_INTERVAL_MS = 1500
 CATALOG_CHECK_SECONDS = 5
+NO_SHIFT = "El cajón no tiene un turno abierto. Abrilo en Caja → Abrir turno antes de cobrar."
 
 
 class ArcaPanel(ttk.Frame):
@@ -34,7 +35,6 @@ class ArcaPanel(ttk.Frame):
         self.ca_path = profile_directory / ARCA_CA_FILENAME
         self.client = None
         self.session = None
-        self.selected_shift_id = None
         self.verified = False
         self.offline = False
         self.logout_pending = False
@@ -93,9 +93,9 @@ class ArcaPanel(ttk.Frame):
 
     @property
     def selected_shift(self):
+        # ARCA admite un solo turno abierto por cajón: el puesto usa ese, se haya abierto acá o en otro puesto.
         session = self.online_session
-        shift = session.info.active_cash_shift if session else None
-        return shift if shift and shift.shift_id == self.selected_shift_id else None
+        return session.info.active_cash_shift if session else None
 
     @property
     def credit_checkout(self):
@@ -119,7 +119,7 @@ class ArcaPanel(ttk.Frame):
             reject("No se pudo abrir la base operativa del puesto.")
             return
         if pending is None and shift is None:
-            reject("Elegí Usar turno vigente en Sesión ARCA.")
+            reject(NO_SHIFT)
             return
 
         def run():
@@ -132,7 +132,7 @@ class ArcaPanel(ttk.Frame):
             if not required <= permissions:
                 return updated, CreditResult("rejected", "El operador no tiene permiso para esta operación de Fiados.")
             if pending is None and (current_shift is None or current_shift.shift_id != shift.shift_id):
-                return updated, CreditResult("rejected", "Cambió el turno. Volvé a elegir el turno vigente.")
+                return updated, CreditResult("rejected", "Cambió el turno de caja. Revisá el saldo y confirmá de nuevo.")
             try:
                 operation = pending
                 if operation is None:
@@ -165,8 +165,8 @@ class ArcaPanel(ttk.Frame):
         if "sell" not in info.permissions:
             raise CartError("El operador no tiene permiso para vender.")
         shift = info.active_cash_shift
-        if shift is None or shift.shift_id != self.selected_shift_id or info.cash_register_id is None:
-            raise CartError("Elegí Usar turno vigente en Sesión ARCA antes de cobrar.")
+        if shift is None or info.cash_register_id is None:
+            raise CartError(NO_SHIFT)
         if self.cash_store is not None:
             try:
                 self.cash_store.check_unpaused(info.station_id, shift.shift_id)
@@ -295,7 +295,6 @@ class ArcaPanel(ttk.Frame):
         controls = (
             ("Revisar ARCA", self.check), ("Configurar puesto…", self.configure_station),
             ("Ingresar operador…", self.enter_operator), ("Cerrar sesión", self.logout),
-            ("Usar turno vigente", self.use_shift),
         )
         self.buttons = []
         for index, (text, command) in enumerate(controls):
@@ -389,7 +388,6 @@ class ArcaPanel(ttk.Frame):
         self.logout_pending = True
         self.verified = False
         self.offline = False
-        self.selected_shift_id = None
         client, session = self.client, self.session
         self.start(lambda: client.logout(session), lambda _: self.clear_session("Sesión cerrada."))
 
@@ -397,7 +395,6 @@ class ArcaPanel(ttk.Frame):
         self.session = None
         self.catalog_report_notice = ""
         self.session_notice = notice
-        self.selected_shift_id = None
         self.verified = self.logout_pending = self.offline = False
 
     def accept_session(self, session):
@@ -407,15 +404,6 @@ class ArcaPanel(ttk.Frame):
         self.session = session
         self.verified = True
         self.offline = False
-        shift = session.info.active_cash_shift
-        if shift is None or shift.shift_id != self.selected_shift_id:
-            self.selected_shift_id = None
-
-    def use_shift(self):
-        session = self.online_session
-        if session and session.info.active_cash_shift and self.job is None:
-            self.selected_shift_id = session.info.active_cash_shift.shift_id
-            self.render()
 
     def start(self, operation, accept=None, *, reject=None, update_connection=True):
         result = self.job = SimpleQueue()
@@ -504,10 +492,8 @@ class ArcaPanel(ttk.Frame):
         if session:
             if shift is None:
                 shift_status = " · Sin turno de caja disponible"
-            elif self.selected_shift:
-                shift_status = f" · Turno en uso {shift.business_date:%d/%m}"
             else:
-                shift_status = f" · Turno disponible {shift.business_date:%d/%m}"
+                shift_status = f" · Turno en uso {shift.business_date:%d/%m}"
         self.summary.set(f"ARCA DyS · {self.connection}{checked}{checking}\n{session_status}{shift_status}")
         station = self.client.station if self.client else None
         detail = f"Puesto: {station.label}\nServidor: {station.origin}\n" if station else ""
@@ -534,7 +520,6 @@ class ArcaPanel(ttk.Frame):
             for button, enabled in zip(self.buttons, (
                 ready and station is not None, ready and self.session is None,
                 ready and station is not None and self.session is None, ready and self.session is not None,
-                ready and shift is not None and self.selected_shift is None,
             )):
                 button.state(["!disabled" if enabled else "disabled"])
 

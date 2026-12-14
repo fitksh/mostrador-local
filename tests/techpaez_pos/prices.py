@@ -115,7 +115,7 @@ class PriceCircuit:
                 cash = app.arca.cash_window
                 pending_job(root, app.arca)
                 cash_amount(root, cash, "open", "1000")
-                app.arca.use_shift()
+                assert app.arca.selected_shift is not None, cash.message.get()
                 cash.withdraw()
                 scan(cart)
 

@@ -32,10 +32,10 @@ Con el perfil `aura-dulce-y-salado`, elegí **Pasar a catálogo de venta** y gua
 
 1. El administrador de ARCA DyS da de alta el puesto, aprovisiona a los operadores y asigna el cajón. Pedile el nombre, la dirección HTTPS privada y el token del puesto. Si usan una CA privada fuera del almacén de confianza de Windows, copiá su certificado público como %LOCALAPPDATA%\Mostral\arca-dys-ca.crt en la carpeta del perfil activo.
 2. Desde la cuenta de Windows del puesto, abrí **Sesión ARCA… → Configurar puesto…** e ingresá esos datos. Mostral guarda el token y la dirección juntos en **Administrador de credenciales → Credenciales de Windows** bajo Dulce y Salado/Mostral/arca-dys/puesto, separado de la credencial DYS.
-3. Elegí **Ingresar operador…** y usá el usuario y la contraseña asignados en ARCA DyS. Si aparece un turno abierto para el cajón del puesto, elegí **Usar turno vigente**. La contraseña y el token de la sesión se usan en memoria. Al abrir Mostral de nuevo, ingresá el operador. **Cerrar sesión** pide a ARCA revocar la sesión.
+3. Elegí **Ingresar operador…** y usá el usuario y la contraseña asignados en ARCA DyS. Si el cajón del puesto tiene un turno abierto, la sesión lo usa sola, tanto si se abrió en este puesto como en otro que comparte el cajón. La contraseña y el token de la sesión se usan en memoria. Al abrir Mostral de nuevo, ingresá el operador. **Cerrar sesión** pide a ARCA revocar la sesión.
 4. Las filas **DYS** y **ARCA DyS** muestran por separado el resultado y la hora de revisión de cada servicio privado. Podés buscar en la última copia del catálogo durante una caída. Mostral revisa ARCA cada 30 segundos. Para revisar de inmediato, usá **Revisar ARCA**. Si la sesión vence o ARCA rechaza la credencial, ingresá otra vez con un operador habilitado. Para renovar el token del puesto, volvé a **Configurar puesto…**.
 
-El origen privado de ARCA debe servir /health y /api/mostral/pos/v1/session. **Usar turno vigente** selecciona el turno que ARCA devuelve para el cajón asignado. Para abrir caja seguí la operatoria vigente. [Contrato de acceso de ARCA DyS](https://github.com/paezagustin/arca_dys/blob/20fd5ade9c097c2ba9d01c032e9d818bec74246b/docs/MOSTRAL_POS_ACCESO.md)
+El origen privado de ARCA debe servir /health y /api/mostral/pos/v1/session. Mostral usa el turno abierto que ARCA devuelve para el cajón asignado; al abrir uno en **Caja → Abrir turno** queda en uso sin otro paso. Para abrir caja seguí la operatoria vigente. [Contrato de acceso de ARCA DyS](https://github.com/paezagustin/arca_dys/blob/20fd5ade9c097c2ba9d01c032e9d818bec74246b/docs/MOSTRAL_POS_ACCESO.md)
 
 ## Consultar Fiados
 
@@ -73,7 +73,7 @@ Los pedidos del puesto se guardan en `datos\operativa.sqlite3`, junto a `datos\c
 
 ### Cobrar y guardar una venta local
 
-Con un operador habilitado para vender y **Usar turno vigente** seleccionado en **Sesión ARCA**, abrí **Cobrar · F4** desde el carrito. Para efectivo, escribí lo que te entregaron. Mostral muestra el saldo y el vuelto y habilita **Guardar venta** cuando el total está cubierto.
+Con un operador habilitado para vender y un turno abierto en el cajón del puesto, abrí **Cobrar · F4** desde el carrito. Para efectivo, escribí lo que te entregaron. Mostral muestra el saldo y el vuelto y habilita **Guardar venta** cuando el total está cubierto.
 
 Para transferencia, débito, crédito o Mercado Pago, elegí el medio, ingresá el importe y pulsá **Registrar intento**. Comprobá la acreditación en el medio de pago y copiá la referencia completa para confirmarla en el puesto. Podés combinar pagos electrónicos acreditados y efectivo. Si comprobaste que el pago no se acreditó, usá **Descartar intento**. Un intento pendiente se conserva al reabrir Mostral y bloquea el guardado de la venta hasta su resolución. Podés pausar el pedido y volver al cobro en el mismo turno. Mientras el pedido conserve pagos electrónicos, sus renglones y su cancelación quedan protegidos.
 
@@ -83,7 +83,7 @@ Al cobrar con efectivo o medios electrónicos, **Guardar venta** registra el imp
 
 - En **Cobrar**, usá **Fiado → Elegir cuenta**. Verificá el número de cuenta y, si hay homónimos, el alias o el celular. Ingresá la parte fiada en pesos enteros. Podés combinarla con efectivo y pagos electrónicos acreditados. Antes de confirmar, Mostral muestra el saldo consultado y el proyectado. Si la cuenta cambia durante la confirmación, revisá el nuevo saldo y confirmá otra vez.
 - Para cobrar una deuda, abrí la cuenta desde **Fiados** y elegí **Cobrar deuda**. Podés cobrar un abono parcial o todo el saldo, en efectivo, por medio electrónico acreditado o con ambos. ARCA refresca el saldo y registra el ingreso como cobranza.
-- Para iniciar cualquiera de las dos operaciones se necesita conexión con ARCA y un turno vigente elegido. Si se corta la conexión al enviar, el puesto guarda el UUID y bloquea volver a cobrar esa operación desde cero. Al reconectar, ingresá con el puesto y operador de origen y usá **Consultar resultado** en el carrito o **Consultar abono pendiente** en Fiados. Mostral busca el recibo central. Si aún falta, respeta la espera de reintento y conserva el comando y el UUID originales. Si ARCA rechaza el comando porque quedó fuera de la sesión original, revisá el aviso y el saldo antes de confirmar nuevamente.
+- Para iniciar cualquiera de las dos operaciones se necesita conexión con ARCA y un turno abierto en el cajón. Si se corta la conexión al enviar, el puesto guarda el UUID y bloquea volver a cobrar esa operación desde cero. Al reconectar, ingresá con el puesto y operador de origen y usá **Consultar resultado** en el carrito o **Consultar abono pendiente** en Fiados. Mostral busca el recibo central. Si aún falta, respeta la espera de reintento y conserva el comando y el UUID originales. Si ARCA rechaza el comando porque quedó fuera de la sesión original, revisá el aviso y el saldo antes de confirmar nuevamente.
 
 ### Enviar ventas y trabajar sin conexión
 
