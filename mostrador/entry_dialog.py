@@ -7,14 +7,20 @@ from mostrador.credentials import CredentialError
 
 
 class EntryDialog(simpledialog.Dialog):
-    def __init__(self, parent, title, fields, parse):
+    def __init__(self, parent, title, fields, parse, note=None):
+        self.note = note
         self.fields = fields
         self.parse = parse
         super().__init__(parent, title)
 
     def body(self, parent):
         self.entries = []
-        for index, (label, value, masked, *options) in enumerate(self.fields):
+        offset = 0
+        if self.note:
+            ttk.Label(parent, text=self.note, justify="left", wraplength=520).grid(
+                row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            offset = 1
+        for index, (label, value, masked, *options) in enumerate(self.fields, offset):
             ttk.Label(parent, text=label).grid(row=index, column=0, sticky="w", padx=(0, 8))
             entry = ttk.Entry(parent, width=45, show="*" if masked else "")
             entry.insert(0, value)

@@ -8,7 +8,7 @@ from tkinter import ttk
 
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError, money
-from mostrador.cash import CashClient, ready_stations
+from mostrador.cash import CashClient, ready_stations, shift_summary
 from mostrador.checkout import read_amount
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
@@ -48,11 +48,13 @@ class CashWindow(tk.Toplevel):
         self.message = tk.StringVar(self)
         self.header = tk.StringVar(self)
         self.totals = tk.StringVar(self)
+        self.summary = tk.StringVar(self)
 
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, textvariable=self.header, justify="left", wraplength=580).pack(anchor="w")
         ttk.Label(frame, textvariable=self.totals, justify="left", wraplength=580).pack(anchor="w", pady=(8, 4))
+        ttk.Label(frame, textvariable=self.summary, justify="left", wraplength=580).pack(anchor="w", pady=(0, 4))
         rows = ttk.Frame(frame)
         rows.pack(fill="x", pady=(4, 0))
         self.stations = ttk.Treeview(rows, columns=("seq", "state"), show="tree headings", height=5)
@@ -153,6 +155,8 @@ class CashWindow(tk.Toplevel):
         else:
             detail = "Resumen provisional · Falta consultar ARCA." if shift_id else "Sin turno abierto para este cajón."
         self.totals.set(detail)
+        lines = shift_summary(report, cash=False)
+        self.summary.set("Resumen del turno\n" + "\n".join(lines) if lines else "")
         self.render_stations(report)
 
         ready = self.panel.job is None and not self.panel.editing
@@ -173,6 +177,7 @@ class CashWindow(tk.Toplevel):
     def panel_state(self, text):
         self.header.set(text)
         self.totals.set("")
+        self.summary.set("")
         self.render_stations(None)
         for button in self.buttons.values():
             button.state(["disabled"])
@@ -245,10 +250,10 @@ class CashWindow(tk.Toplevel):
 
         self._run(task, "Consultando ARCA…")
 
-    def _form(self, title, fields, parse):
+    def _form(self, title, fields, parse, note=None):
         self.panel.editing = True
         try:
-            return EntryDialog(self, title, fields, parse).result
+            return EntryDialog(self, title, fields, parse, note).result
         finally:
             self.panel.editing = False
 
@@ -284,7 +289,8 @@ class CashWindow(tk.Toplevel):
             return
         shift = report["shift"]
         title = f"Confirmar arqueo · Esperado {money(Decimal(shift['expected_cash']))}"
-        amount = self._form(title, (("Efectivo contado $", "", False, "amount"),), _amount)
+        note = "Resumen del turno\n" + "\n".join(shift_summary(report))
+        amount = self._form(title, (("Efectivo contado $", "", False, "amount"),), _amount, note)
         if amount is not None:
             self._submit("close_shift", shift_id=shift["shift_id"], counted_cash=amount, reviewed=report)
 

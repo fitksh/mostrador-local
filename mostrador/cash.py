@@ -4,10 +4,11 @@ import json
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
 
 from mostrador.arca import POS_PREFIX, ArcaError, ArcaProblem, _timestamp
-from mostrador.cart import CartError
+from mostrador.cart import CartError, money
 from mostrador.sale_sync import OPERATIONS_PATH
 
 CASH_SHIFTS = POS_PREFIX + "cash-shifts"
@@ -232,3 +233,58 @@ def ready_stations(report):
            or row["confirmed_sale_seq"] != row["last_sale_seq"] for row in rows):
         return None
     return [{"station_id": row["station_id"], "last_sale_seq": row["confirmed_sale_seq"]} for row in rows]
+
+
+def _line(label, amount, *parts):
+    detail = " · ".join(f"{name} {money(value)}" for name, value in parts if value)
+    return f"{label} {money(amount)}" + (f" ({detail})" if detail else "")
+
+
+def shift_summary(report, *, cash=True):
+    """Resumen del turno para revisar antes y después del arqueo (MOST-35).
+
+    Usa los totales consolidados que ARCA calcula con las operaciones confirmadas del turno. Devuelve
+    líneas de texto; las que no tuvieron movimiento se omiten salvo ventas y efectivo esperado. Con
+    `cash=False` deja afuera fondo, esperado y contado, que la ventana de caja ya muestra aparte.
+    """
+    totals, shift = report.get("totals") if report else None, report.get("shift") if report else None
+    if not totals or not shift:
+        return []
+    t = {key: Decimal(value) for key, value in totals.items()}
+    lines = [_line("Ventas netas", t["sales_net"], ("efectivo", t["cash_sales"]),
+                   ("electrónico", t["electronic_sales"]), ("fiado", t["new_debt"]))]
+    if t["voids"] or t["returns"]:
+        lines.append(_line("Anulaciones y devoluciones", t["voids"] + t["returns"],
+                           ("reintegro en efectivo", t["cash_refunds"]), ("reintegro Mercado Pago", t["mp_refunds"]),
+                           ("descuento de fiado", t["debt_reductions"])))
+    if t["debt_collections"]:
+        lines.append(_line("Cobros de fiado", t["debt_collections"], ("efectivo", t["cash_collections"]),
+                           ("electrónico", t["electronic_collections"])))
+    if t["deposits"]:
+        lines.append(_line("Ingresos de caja", t["deposits"]))
+    if t["withdrawals"]:
+        lines.append(_line("Retiros de caja", t["withdrawals"], ("pagos a proveedores", t["supplier_withdrawals"])))
+    if t["late_sales"]:
+        lines.append(_line("Ventas cargadas fuera de hora", t["late_sales"], ("efectivo", t["late_cash"])))
+    pending = report.get("pending_late_sales")
+    if pending:
+        lines.append(f"Ventas fuera de hora sin resolver: {pending}")
+    if not cash:
+        return lines + _operator_lines(report)
+    lines.append(f"Fondo inicial {money(Decimal(shift['opening_cash']))} · Efectivo esperado "
+                 f"{money(Decimal(shift['expected_cash']))}")
+    if shift.get("counted_cash") is not None:
+        lines.append(f"Contado {money(Decimal(shift['counted_cash']))} · Diferencia "
+                     f"{money(Decimal(shift['difference']))}")
+    return lines + _operator_lines(report)
+
+
+def _operator_lines(report):
+    # Los totales de ARCA suman todos los puestos del turno; el desglose aparece cuando hay más de uno.
+    lines = []
+    for key, label, name in (("stations", "Puesto", "name"), ("operators", "Operador", "username")):
+        rows = [row for row in report.get(key) or [] if "totals" in row]
+        if len(rows) > 1:
+            lines.extend(_line(f"{label} {row[name]}: ventas", Decimal(row["totals"]["sales_net"]),
+                               ("efectivo", Decimal(row["totals"]["cash_sales"]))) for row in rows)
+    return lines
