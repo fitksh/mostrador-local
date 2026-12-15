@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from mostrador.arca import OfflineCash
-from mostrador.cart import CartError
+from mostrador.cart import CartError, plain_amount
 from mostrador.cash import require_unpaused
 
 if TYPE_CHECKING:
@@ -104,9 +104,10 @@ class SaleReceipt:
 
 
 def read_amount(text: str) -> Decimal:
-    text = text.strip()
+    """Lee '1000', '1.000' (con puntos de miles), '1000,50', '1.000,50' o '1000.50'."""
+    text = plain_amount(text)
     if not re.fullmatch(r"[0-9]{1,16}(?:[,.][0-9]{1,2})?", text):
-        raise CartError("Ingresá un importe sin separador de miles y con hasta dos decimales.")
+        raise CartError("Ingresá un importe válido, por ejemplo 1.500.")
     return Decimal(text.replace(",", ".")).quantize(Decimal("0.01"))
 
 

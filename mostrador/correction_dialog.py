@@ -3,6 +3,7 @@
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from mostrador.amount_input import amount_entry
 from mostrador.cart import CartError, money
 from mostrador.sale_history import METHODS, quantity_label
 
@@ -78,7 +79,9 @@ class CorrectionDialog(simpledialog.Dialog):
         row.pack(fill="x", pady=(3, 0))
         ttk.Label(row, text=caption, wraplength=440).pack(side="left")
         value = tk.StringVar(self)
-        ttk.Entry(row, textvariable=value, width=12).pack(side="right")
+        entry = ttk.Entry(row, textvariable=value, width=12)
+        entry.pack(side="right")
+        amount_entry(entry, value)
         identifier = tk.StringVar(self)
         if credit:
             form = ttk.Frame(parent)

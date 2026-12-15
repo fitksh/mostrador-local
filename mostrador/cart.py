@@ -21,6 +21,14 @@ def money(amount: Decimal) -> str:
     return ("-" if value < 0 else "") + f"${abs(value):,.0f}".replace(",", ".")
 
 
+def plain_amount(text: str) -> str:
+    """Quita los puntos de miles de '1.234' o '1.234,50'; cualquier otro texto queda igual."""
+    text = text.strip()
+    if re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?", text):
+        return text.replace(".", "")
+    return text
+
+
 class CartError(ValueError):
     """Una operación sobre el carrito no es válida."""
 
@@ -113,9 +121,9 @@ class Cart:
     def add_open(self, category_id: int, category_name: str, amount_text: str, description: str) -> int:
         if category_id <= 0 or not category_name.strip():
             raise CartError("Elegí un rubro activo para la venta rápida.")
-        amount_text = amount_text.strip()
+        amount_text = plain_amount(amount_text)
         if not re.fullmatch(r"[0-9]{1,16}(?:[,.][0-9]{1,2})?", amount_text):
-            raise CartError("Ingresá un importe positivo con hasta dos decimales y sin miles.")
+            raise CartError("Ingresá un importe positivo, por ejemplo 1.500.")
         amount = Decimal(amount_text.replace(",", "."))
         if whole(amount) <= 0:
             raise CartError("Ingresá un importe mayor que cero.")

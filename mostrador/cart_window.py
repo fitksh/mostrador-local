@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 from PIL import Image, ImageTk
 
 from mostrador import theme
+from mostrador.amount_input import amount_entry
 from mostrador.cart import MAX_UNITS, CartError, money, product_line
 from mostrador.catalog import SALE_UNITS, Catalog, format_price
 from mostrador.photos import PhotoWindow, read_photo
@@ -348,6 +349,7 @@ class SalePanel(tk.Frame):
         tk.Label(self.quick, text="Importe $", background=theme.TEAL_SOFT).grid(row=2, column=0, sticky="w", pady=2)
         self.amount_entry = ttk.Entry(self.quick, textvariable=self.amount, width=10, font=(theme.FAMILY, 12))
         self.amount_entry.grid(row=2, column=1, sticky="ew", pady=2)
+        amount_entry(self.amount_entry, self.amount)
         ttk.Button(self.quick, text="Agregar", style="Accent.TButton", command=self.add_open).grid(
             row=2, column=2, padx=(6, 0))
         tk.Label(self.quick, text="Detalle", background=theme.TEAL_SOFT).grid(row=3, column=0, sticky="w", pady=2)

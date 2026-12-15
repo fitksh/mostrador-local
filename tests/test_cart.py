@@ -138,7 +138,7 @@ class CartTest(unittest.TestCase):
         self.load(sales_product(10))
         with self.assertRaisesRegex(CartError, "rubro"):
             self.cart.add_open(0, "", "400", "")
-        for amount in ("0", "0,00", "-300", "NaN", "15e2", "1.000", "0,001"):
+        for amount in ("0", "0,00", "-300", "NaN", "15e2", "1.00.0", "0,001"):
             with self.subTest(amount=amount), self.assertRaises(CartError):
                 self.cart.add_open(1, "Prueba", amount, "")
         self.cart.add_open(1, "Prueba", "10,50", "")
@@ -148,6 +148,8 @@ class CartTest(unittest.TestCase):
         self.assertEqual(self.cart.lines[1].description, "Bolsita")
         self.assertEqual(self.cart.total, Decimal("30"))
         self.assertEqual(len(self.catalog.search("")), 1)
+        self.cart.add_open(1, "Prueba", "1.000", "Con puntos de miles")
+        self.assertEqual(self.cart.lines[2].amount, Decimal("1000"))
         with self.assertRaisesRegex(CartError, "por importe"):
             self.cart.set_quantity(0, 2)
 
