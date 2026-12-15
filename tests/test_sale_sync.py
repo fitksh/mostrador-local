@@ -30,7 +30,7 @@ class SalesSyncTests(unittest.TestCase):
 
     def saved(self, drafts, context=CONTEXT):
         cart = DraftCart(drafts)
-        cart.add_open(1, "Panadería", "100.50", "")
+        cart.add_open(1, "Panadería", "100", "")
         return CheckoutStore(drafts).confirm(cart.order, context, Decimal("120"), "catalogo-prueba",
                                              displayed_attempts=[])
 
@@ -52,7 +52,7 @@ class SalesSyncTests(unittest.TestCase):
         outbox = SaleOutbox(drafts, clock=lambda: self.now)
         delivery = outbox.claim(self.session.info)
         self.assertEqual(delivery.command["lines"], [
-            {"kind": "open", "category": "Panadería", "description": "Panadería", "amount": "100.50"},
+            {"kind": "open", "category": "Panadería", "description": "Panadería", "amount": "100.00"},
         ])
         self.now += 5
         outbox = SaleOutbox(DraftStore(self.path), clock=lambda: self.now)

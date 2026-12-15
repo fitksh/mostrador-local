@@ -5,13 +5,20 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 
 
-CENT = Decimal("0.01")
+PESO = Decimal("1")
 MAX_UNITS = 999_999_999
 WEIGHT_BASE_GRAMS = {"100 gr": 100, "kg": 1000}
 
 
+def whole(amount: Decimal) -> Decimal:
+    """Redondea al peso más cercano; los centavos no se usan en el mostrador."""
+    return Decimal(amount).quantize(PESO, rounding=ROUND_HALF_UP)
+
+
 def money(amount: Decimal) -> str:
-    return f"${amount:,.2f}".translate(str.maketrans(",.", ".,"))
+    """Importe en pesos enteros con punto de miles: $1.235."""
+    value = whole(amount)
+    return ("-" if value < 0 else "") + f"${abs(value):,.0f}".replace(",", ".")
 
 
 class CartError(ValueError):
@@ -44,8 +51,9 @@ class CartLine:
         if self.net_grams is None:
             amount = self.reference_price * self.quantity
         else:
+            # Las pesadas se cobran al peso más cercano; ARCA acepta ese redondeo.
             amount = self.reference_price * self.net_grams / WEIGHT_BASE_GRAMS[self.price_base]
-        return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+        return whole(amount)
 
 
 def lines_total(lines: tuple[CartLine, ...]) -> Decimal:
@@ -97,7 +105,10 @@ class Cart:
             raise CartError("La ficha debe venderse por peso.")
         if type(net_grams) is not int or net_grams <= 0:
             raise CartError("El peso neto debe ser mayor que cero.")
-        return self._append(replace(line, net_grams=net_grams))
+        weighed = replace(line, net_grams=net_grams)
+        if weighed.amount <= 0:
+            raise CartError("La pesada no llega a $1.")
+        return self._append(weighed)
 
     def add_open(self, category_id: int, category_name: str, amount_text: str, description: str) -> int:
         if category_id <= 0 or not category_name.strip():
@@ -106,12 +117,12 @@ class Cart:
         if not re.fullmatch(r"[0-9]{1,16}(?:[,.][0-9]{1,2})?", amount_text):
             raise CartError("Ingresá un importe positivo con hasta dos decimales y sin miles.")
         amount = Decimal(amount_text.replace(",", "."))
-        if amount <= 0:
+        if whole(amount) <= 0:
             raise CartError("Ingresá un importe mayor que cero.")
         description = description.strip()
         if len(description) > 200:
             raise CartError("La descripción admite hasta 200 caracteres.")
-        return self._append(CartLine(None, category_id, category_name, description, amount, None))
+        return self._append(CartLine(None, category_id, category_name, description, whole(amount), None))
 
     def set_quantity(self, index: int, quantity: int) -> None:
         line = self.lines[index]

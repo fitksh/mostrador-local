@@ -21,6 +21,7 @@ VOID_SALE = "void_sale"
 DETAIL_LIMIT = 1024 * 1024
 HISTORY_PAGE = 50
 CENT = Decimal("0.01")
+PESO = Decimal("1")
 METHODS = {"cash": "Efectivo", "mercado_pago": "Mercado Pago", "on_account": "Fiado",
            "debit": "Débito", "credit_card": "Crédito", "transfer": "Transferencia"}
 
@@ -145,8 +146,13 @@ class CorrectionOptions:
         if line["kind"] == "weight":
             value_per_gram = Decimal(line["reference_price"]) / line["price_basis_grams"]
             previous = quantity(line) - self.lines[number]
-            left = (value_per_gram * previous).quantize(CENT, ROUND_HALF_UP)
-            right = (value_per_gram * (previous + count)).quantize(CENT, ROUND_HALF_UP)
+            # Las pesadas en pesos enteros se devuelven en pesos enteros; las anteriores conservan centavos.
+            full = Decimal(line["amount"])
+            step = PESO if full == int(full) else CENT
+            left = (value_per_gram * previous).quantize(step, ROUND_HALF_UP)
+            right = (value_per_gram * (previous + count)).quantize(step, ROUND_HALF_UP)
+            if previous + count == quantity(line):
+                right = full
             return right - left
         return (Decimal(line["amount"]) * count / quantity(line)).quantize(CENT)
 

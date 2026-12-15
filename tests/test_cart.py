@@ -5,9 +5,17 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
-from mostrador.cart import Cart, CartError, product_line
+from mostrador.cart import Cart, CartError, money, product_line
 from mostrador.catalog import Catalog, make_snapshot
 from test_catalog import product, sales_product
+
+
+class MoneyTest(unittest.TestCase):
+    def test_money_shows_whole_pesos_with_thousands_dots(self):
+        for amount, expected in (("1234.50", "$1.235"), ("1234.49", "$1.234"), ("0", "$0"), ("1000", "$1.000"),
+                                 ("1234567", "$1.234.567"), ("-2500.5", "-$2.501"), (200, "$200")):
+            with self.subTest(amount=amount):
+                self.assertEqual(money(Decimal(amount)), expected)
 
 
 class CartTest(unittest.TestCase):
@@ -107,10 +115,12 @@ class CartTest(unittest.TestCase):
         self.cart.add_weight(per_100g, 300)
         self.cart.add_weight(per_kg, 2000)
         self.cart.add_weight(per_100g, 300)
-        self.cart.add_weight(small, 1)
-        self.assertEqual([line.net_grams for line in self.cart.lines], [300, 2000, 300, 1])
+        with self.assertRaisesRegex(CartError, "no llega a \$1"):
+            self.cart.add_weight(small, 1)
+        self.cart.add_weight(small, 100)
+        self.assertEqual([line.net_grams for line in self.cart.lines], [300, 2000, 300, 100])
         self.assertEqual([line.amount for line in self.cart.lines], list(map(Decimal, [
-            "5400.00", "18000.00", "5400.00", "0.02",
+            "5400", "18000", "5400", "2",
         ])))
         self.assertEqual(self.cart.lines[0].product.catalog_revision, revision)
         self.assertEqual(self.cart.lines[0].reference_price, Decimal("1800"))
@@ -120,9 +130,9 @@ class CartTest(unittest.TestCase):
         with self.assertRaisesRegex(CartError, "mayor que cero"):
             self.cart.add_weight(per_100g, 0)
         self.cart.remove(0)
-        self.assertEqual(self.cart.total, Decimal("23400.02"))
+        self.assertEqual(self.cart.total, Decimal("23402"))
         self.cart.undo()
-        self.assertEqual(self.cart.total, Decimal("28800.02"))
+        self.assertEqual(self.cart.total, Decimal("28802"))
 
     def test_open_amount_requires_active_category_and_positive_cents(self):
         self.load(sales_product(10))
@@ -131,15 +141,24 @@ class CartTest(unittest.TestCase):
         for amount in ("0", "0,00", "-300", "NaN", "15e2", "1.000", "0,001"):
             with self.subTest(amount=amount), self.assertRaises(CartError):
                 self.cart.add_open(1, "Prueba", amount, "")
-        self.cart.add_open(1, "Prueba", "0,10", "")
-        self.cart.add_open(1, "Prueba", "0.20", "  Bolsita  ")
+        self.cart.add_open(1, "Prueba", "10,50", "")
+        self.cart.add_open(1, "Prueba", "19.49", "  Bolsita  ")
         self.assertIsNone(self.cart.lines[0].product)
         self.assertEqual(self.cart.lines[0].description, "")
         self.assertEqual(self.cart.lines[1].description, "Bolsita")
-        self.assertEqual(self.cart.total, Decimal("0.30"))
+        self.assertEqual(self.cart.total, Decimal("30"))
         self.assertEqual(len(self.catalog.search("")), 1)
         with self.assertRaisesRegex(CartError, "por importe"):
             self.cart.set_quantity(0, 2)
+
+    def test_open_amount_rounds_to_the_nearest_whole_peso(self):
+        self.load(sales_product(10))
+        with self.assertRaisesRegex(CartError, "mayor que cero"):
+            self.cart.add_open(1, "Prueba", "0,49", "")
+        self.cart.add_open(1, "Prueba", "10,50", "")
+        self.cart.add_open(1, "Prueba", "19,49", "")
+        self.assertEqual([line.amount for line in self.cart.lines], [Decimal("11"), Decimal("19")])
+        self.assertEqual(self.cart.total, Decimal("30"))
 
     def test_favorites_survive_v3_migration_and_catalog_restore_per_profile(self):
         self.load(sales_product(10), sales_product(11))

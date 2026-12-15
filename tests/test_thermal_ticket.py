@@ -64,11 +64,12 @@ class TicketTests(unittest.TestCase):
             lines = [text for _style, text in ticket_lines(self.sale, width)]
             self.assertTrue(all(len(text) <= width for text in lines), width)
         text = preview(self.sale, self.config)
-        for expected in ("No válido como factura", "Chocolate semiamargo suelto de", "150 g x $1.000,50/100 g",
-                         "$1.500,75", "Turrón de maní «Añejo»", "2 u. x $1.200,00", "$2.400,00", "Cotillón",
-                         "$99,25", "Efectivo", "Vuelto", "$1.000,00", self.operation_id[:24]):
+        for expected in ("No válido como factura", "Chocolate semiamargo suelto de", "150 g x $1.001/100 g",
+                         "$1.501", "Turrón de maní «Añejo»", "2 u. x $1.200", "$2.400", "Cotillón",
+                         "$99", "Efectivo", "Vuelto", "$1.000", self.operation_id[:24]):
             self.assertIn(expected, text)
-        self.assertRegex(text, r"TOTAL +\$4\.000,00")
+        self.assertRegex(text, r"TOTAL +\$4\.000\n")
+        self.assertNotIn(",00", text)
         self.assertIn("Fecha 09/12/2026", text)
         self.assertNotIn("REIMPRESIÓN", text)
         self.assertIn("REIMPRESIÓN 2", preview(self.sale, self.config, copy_number=3))
