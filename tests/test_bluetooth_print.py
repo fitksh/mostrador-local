@@ -55,7 +55,7 @@ class PrinterSocket:
 
 
 class BluetoothPrintTests(unittest.TestCase):
-    def print_with(self, endpoint, rows):
+    def print_with(self, endpoint, rows, on_progress=None):
         # La constante RFCOMM puede no existir en un host de pruebas sin Bluetooth.
         with (patch.object(socket, "BTPROTO_RFCOMM", 3, create=True),
               patch.object(socket, "AF_BLUETOOTH", 32, create=True),
@@ -64,7 +64,7 @@ class BluetoothPrintTests(unittest.TestCase):
               patch("mostrador.bluetooth_print._connect_spp"),
               patch("mostrador.bluetooth_print.sleep")):
             socket_factory.return_value.__enter__.return_value = endpoint
-            return print_label_batch(rows, 70, 40, connection="Bluetooth")
+            return print_label_batch(rows, 70, 40, connection="Bluetooth", on_progress=on_progress)
 
     def test_raster_preserves_top_direction_and_white_padding(self):
         image = Image.new("1", (9, 258), 255)
@@ -93,6 +93,15 @@ class BluetoothPrintTests(unittest.TestCase):
         with self.assertRaisesRegex(LabelPrintError, "1 de 3 etiquetas.*0xDB.*Revisá el rollo"):
             self.print_with(endpoint, [product("Rocklets", 3)])
         self.assertEqual(endpoint.started, 2)
+
+    def test_progress_names_each_copy_and_stops_at_the_failed_one(self):
+        events = []
+        rows = [product("Crema", 1), product("Excluido", 0), product("Rocklets", 2), product("Ajo", 1)]
+        with self.assertRaises(LabelPrintError):
+            self.print_with(PrinterSocket(fail_on_copy=3), rows,
+                            on_progress=lambda row, confirmed: events.append((row["name"], confirmed)))
+        self.assertEqual(events, [("Crema", False), ("Crema", True), ("Rocklets", False),
+                                  ("Rocklets", True), ("Rocklets", False)])
 
     def test_wrong_model_never_starts_a_job(self):
         endpoint = PrinterSocket(model=b"\x01\x06")

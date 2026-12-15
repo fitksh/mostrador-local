@@ -81,6 +81,28 @@ class CatalogTest(unittest.TestCase):
         reopened.finish_labels(second_batch)
         self.assertEqual(reopened.applied_status()[2], 3)
 
+    def test_interrupted_dispatch_keeps_only_unconfirmed_copies(self):
+        self.write([sales_product(1), sales_product(2), sales_product(3)], profile=None)
+        self.db.import_file(self.file)
+        self.db.set_label_copies(1, 2)
+        self.db.set_label_copies(2, 3)
+        self.db.set_label_copies(3, 1)
+        batch_id = self.db.claim_labels(tuple(self.db.labels()))
+        # Se confirmaron las dos copias del primero y una del segundo antes del corte.
+        for product_id in (1, 1, 2):
+            self.db.record_label_printed(batch_id, product_id)
+        self.db.release_labels(batch_id, [3])
+
+        reopened = Catalog(self.db.path)
+        self.assertEqual([(r["id"], r["copies"], r["batch_id"]) for r in reopened.labels()],
+                         [(2, 2, batch_id), (3, 1, None)])
+        self.assertEqual(reopened.applied_status()[2], 3)
+        reopened.record_label_printed("otro-envio", 2)
+        self.assertEqual(reopened.labels()[0]["copies"], 2)
+        reopened.resolve_label(2, batch_id, reprint=True)
+        self.assertEqual([(r["id"], r["copies"], r["batch_id"]) for r in reopened.labels()],
+                         [(2, 2, None), (3, 1, None)])
+
     def test_sales_cache_without_label_role_preserves_hidden_prior_selection(self):
         self.write([sales_product(1)], profile=None)
         self.db.import_file(self.file)
