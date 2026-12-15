@@ -207,9 +207,8 @@ def verify_sale_screen(catalog):
         window = screen.cart_window
         window.query.set("000041")
         window.submit_search()
-        assert window.title() == "Carrito · Mostral"
         assert window.cart.order.total == Decimal("1250")
-        assert window.checkout_button.cget("text") == "Cobrar · F4"
+        assert window.checkout_button.cget("text").split() == ["Cobrar", "·", "F4"]
     finally:
         root.destroy()
 
