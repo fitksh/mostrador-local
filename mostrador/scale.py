@@ -14,6 +14,7 @@ READ_TIMEOUT = 0.18
 POLL_INTERVAL = 0.20
 FRESH_FOR = 0.75
 STABLE_SAMPLES = 3
+REOPEN_AFTER = 5
 FRAME = re.compile(rb"\x02(-?[0-9]{1,3})\.([0-9]{3})\r")
 
 
@@ -41,6 +42,22 @@ class ScaleConfig:
             if isinstance(port, str) and re.fullmatch(r"COM[1-9][0-9]*", port.strip().upper()):
                 return cls(port=port.strip().upper())
         raise ScaleError("Indicá el puerto COM o el modo simulador en balanza.json.")
+
+
+def detected_ports() -> str:
+    """Describe los puertos COM que Windows ve ahora, para elegir el de la Aura."""
+    try:
+        from serial.tools import list_ports
+        ports = sorted(list_ports.comports(), key=lambda port: port.device)
+    except Exception:  # noqa: BLE001 - el diagnóstico nunca debe frenar la lectura
+        return ""
+    if not ports:
+        return " Windows no detecta puertos COM: revisá el cable USB."
+    names = ", ".join(
+        f"{port.device} ({port.description})" if port.description and port.description != "n/a"
+        else port.device for port in ports
+    )
+    return f" Puertos detectados: {names}."
 
 
 def open_serial(port: str):
@@ -79,14 +96,26 @@ class Sample:
 
 
 class AuraReader:
-    def __init__(self, connect):
+    """Lee la Aura y reabre el puerto cuando deja de contestar.
+
+    Un adaptador USB-serie puede quedar abierto pero mudo (por ejemplo, tras una
+    suspensión de USB). Tras REOPEN_AFTER lecturas fallidas seguidas se cierra el
+    puerto para que la próxima consulta lo vuelva a abrir, sin desenchufar el cable.
+    """
+
+    def __init__(self, connect, describe_ports=lambda: ""):
         self.connect = connect
+        self.describe_ports = describe_ports
         self.connection = None
+        self.failures = 0
 
     def sample(self) -> Sample:
         try:
             if self.connection is None:
-                self.connection = self.connect()
+                try:
+                    self.connection = self.connect()
+                except OSError:
+                    return Sample(monotonic(), message="Puerto de la balanza no disponible." + self.describe_ports())
             grams = read_net_grams(self.connection)
         except serial.SerialTimeoutException:
             self.close()
@@ -95,11 +124,17 @@ class AuraReader:
             self.close()
             return Sample(monotonic(), message="Balanza desconectada o puerto no disponible.")
         except ScaleError as exc:
+            self.failures += 1
+            if self.failures >= REOPEN_AFTER:
+                self.close()
+                return Sample(monotonic(), message=f"{exc} Reabriendo el puerto.")
             return Sample(monotonic(), message=str(exc))
+        self.failures = 0
         return Sample(monotonic(), grams)
 
     def close(self):
         connection, self.connection = self.connection, None
+        self.failures = 0
         if connection is not None:
             try:
                 connection.close()
