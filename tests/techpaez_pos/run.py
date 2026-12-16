@@ -140,6 +140,15 @@ class Circuit:
 
     def open_and_pause(self, root, app):
         print(f"Tk {root.tk.call('info', 'patchlevel')}", flush=True)
+        summary = app.expiry_summary
+        wait(root, lambda: summary.data is not None, "No llegó el resumen de vencimientos")
+        groups, more = summary.data
+        assert [len(items) for items in groups] == [0, 0, 1, 0] and not more
+        item = groups[2][0]
+        assert item["name"] == "Paquete de prueba" and item["days"] == 5
+        assert app.expiry_pill.winfo_manager() and summary.window is not None
+        summary.close()
+        print("RESUMEN AL INGRESAR: un producto por vencer, con aviso fijo en la barra.", flush=True)
         app.arca.open_cash()
         cash = app.arca.cash_window
         pending_job(root, app.arca)
