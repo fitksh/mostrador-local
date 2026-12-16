@@ -19,6 +19,7 @@ from mostrador.catalog import TEST_PROFILE, Catalog, CatalogError
 from mostrador.catalog_reporting import CatalogReporter
 from mostrador.credentials import CredentialError
 from mostrador.drafts import DraftCart, DraftError, DraftStore
+from mostrador.expiries import ExpirySummary
 from mostrador.install_update import launch_update
 from mostrador.intake_panel import IntakeWindow
 from mostrador.labels import LabelWindow
@@ -101,6 +102,8 @@ class CounterWindow:
 
         root.bind("<Escape>", self.escape, add="+")
         self.open_cart()
+        self.expiry_summary = ExpirySummary(self)
+        self.arca.summary.trace_add("write", self.expiry_summary.sync)
         self.refresh()
         self.sync_timer = root.after_idle(self.scheduled_sync)
         self.pill_timer = root.after(300, self.refresh_pills)
@@ -117,6 +120,7 @@ class CounterWindow:
         self.arca_pill.pack(side="left", padx=(0, 6))
         self.sales_pill = Pill(bar, command=lambda: self.arca.open_sales())
         self.sales_pill.pack(side="left")
+        self.expiry_pill = Pill(bar, command=lambda: self.expiry_summary.open())
 
         menu_button = ttk.Menubutton(bar, text="☰  Más", style="Toolbar.TMenubutton")
         menu_button.pack(side="right", padx=(6, 16))
@@ -144,6 +148,7 @@ class CounterWindow:
         menu.add_command(label="Caja (apertura, movimientos, cierre)", command=lambda: self.arca.open_cash())
         menu.add_command(label="Fiados", command=lambda: self.arca.open_fiados())
         menu.add_command(label="Historial y devoluciones", command=lambda: self.arca.open_history())
+        menu.add_command(label="Productos por vencer", command=lambda: self.expiry_summary.open())
         menu.add_command(label="Pagos y facturas", command=lambda: self.arca.open_billing())
         menu.add_command(label="Envío de ventas a ARCA", command=lambda: self.arca.open_sales())
         menu.add_command(label="Sesión de ARCA (operador y turno)", command=lambda: self.arca.open_controls())
@@ -215,9 +220,10 @@ class CounterWindow:
         elif pending:
             self.sales_pill.show(f"{pending} venta{'s' if pending != 1 else ''} sin enviar a ARCA", "warn")
         if review or pending:
-            self.sales_pill.pack(side="left")
+            self.sales_pill.pack(side="left", after=self.arca_pill)
         else:
             self.sales_pill.pack_forget()
+        self.expiry_summary.sync()
 
     def refresh(self, *_args, keep_selection=False):
         if self.cart_window is not None:
