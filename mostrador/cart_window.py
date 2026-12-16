@@ -583,13 +583,16 @@ class SalePanel(tk.Frame):
         menu.tk_popup(event.x_root, event.y_root)
 
     def show_photo(self, row):
-        image = read_photo(self.catalog.thumbnail(row["id"]))
+        thumbnail = self.catalog.thumbnail(row["id"])
+        image = read_photo(thumbnail)
         if image is None:
             self.set_status("Este producto todavía no tiene foto en Dulce y Salado.")
             return
         if self.photo_window is not None and self.photo_window.winfo_exists():
             self.photo_window.destroy()
         self.photo_window = PhotoWindow(self.winfo_toplevel(), row["name"], image)
+        if row["internal_code"] is not None:
+            self.photo_window.request_photo(self.catalog.path.parent, row["id"], thumbnail)
 
     def open_quick_search(self, _event=None):
         if not self.results and not self.description.get().strip():

@@ -1,12 +1,16 @@
-"""Vista ampliada de la foto guardada en el catálogo local."""
+"""Vista ampliada de la foto del producto."""
 
 import ctypes
 import io
 import tkinter as tk
 from ctypes import wintypes
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
 from tkinter import ttk
 
 from PIL import Image, ImageTk
+
+from mostrador.large_photo import load_photo
 
 
 ZOOM_STEPS = (0.5, 0.75, 1, 1.5, 2, 3, 4)
@@ -89,6 +93,8 @@ class PhotoWindow(tk.Toplevel):
         self.minsize(min(MIN_PHOTO_WIDTH, width), min(MIN_PHOTO_HEIGHT, height))
         self.geometry(f"{width}x{height}+{x}+{y}")
         self.source = image
+        self.cancelled = Event()
+        self.poll_id = None
         self.zoom = FIT_ZOOM
         self.photo = None
 
@@ -119,6 +125,41 @@ class PhotoWindow(tk.Toplevel):
         self.canvas.bind("<MouseWheel>", self.wheel_zoom)
         self.bind("<Escape>", lambda _event: self.destroy())
         self.zoom_in.focus_set()
+
+    def request_photo(self, directory, product_id, thumbnail):
+        result = SimpleQueue()
+        cancelled = self.cancelled
+
+        def download():
+            image = None
+            try:
+                image = load_photo(directory, product_id, thumbnail, cancelled)
+            finally:
+                result.put(image)
+
+        def poll():
+            self.poll_id = None
+            if cancelled.is_set():
+                return
+            try:
+                image = result.get_nowait()
+            except Empty:
+                self.poll_id = self.after(40, poll)
+                return
+            if image is not None:
+                self.source = image
+                self.photo = None
+                self.render()
+
+        Thread(target=download, name="mostral-foto", daemon=True).start()
+        self.poll_id = self.after(40, poll)
+
+    def destroy(self):
+        self.cancelled.set()
+        if self.poll_id is not None:
+            self.after_cancel(self.poll_id)
+            self.poll_id = None
+        super().destroy()
 
     def change_zoom(self, steps: int):
         zoom = max(0, min(len(ZOOM_STEPS) - 1, self.zoom + steps))
