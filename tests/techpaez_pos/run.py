@@ -164,6 +164,11 @@ class Circuit:
         cart.query.set(UNIT_CODE)
         cart.submit_search()
         assert cart.cart.lines[1].product.id == self.catalog_ids["unit"]
+        unit, warning = self.catalog_ids["unit"], f"Revisá la fecha: un lote vence el {self.identities['expires']}"
+        wait(root, lambda: cart.expiries.messages.get(unit) == warning, "No apareció el aviso de vencimiento")
+        assert any(label.cget("text") == warning and label.winfo_manager() for label in cart.expiry_labels[unit])
+        assert not cart.expiries.messages[self.catalog_ids["weight"]]
+        print(f"VENCIMIENTO: {warning}.", flush=True)
         self.quick(cart, "100")
         assert cart.cart.total == 1100 and cart.cart.lines[2].description == OPEN_LINE
 

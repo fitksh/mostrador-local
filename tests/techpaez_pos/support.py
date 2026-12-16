@@ -87,8 +87,13 @@ print(json.dumps(dict(category=category.id, unit=unit.id, weight=weighed.id)))
 import json
 from secrets import token_urlsafe
 from uuid import uuid4
+from datetime import timedelta
+from sqlalchemy import select
 from app.core.database import SessionLocal
-from app.services import credits
+from app.models.restock import RestockProduct
+from app.models.settings import User
+from app.services import credits, expiries
+from app.services.restock_catalog import CatalogProduct, CatalogSnapshot, apply_snapshot
 from app.services.mostral_pos_access import provision_operator, provision_station
 from app.services.mostral_pos_cash import assign_station, create_cash_register
 result = {{}}
@@ -99,12 +104,22 @@ with SessionLocal() as db:
         assign_station(db, station, register)
         user, password = name.lower() + '-test26', token_urlsafe(20)
         permissions = ['sell', 'open_cash', 'close_cash', 'move_cash', 'read_credit', 'sell_on_account',
-                       'collect_credit', 'bill_sale', 'void_sale', 'report_shortage']
+                       'collect_credit', 'bill_sale', 'void_sale', 'report_shortage', 'read_expiries']
         provision_operator(db, username=user, password=password, permissions=permissions)
         result[name] = [token, user, password]
     account = credits.save_customer(db, {{'entry_key': str(uuid4()), 'name': {CUSTOMER!r},
         'alias': 'Cuenta ficticia', 'phone': '', 'distinct_person': '1'}})
     result['account'] = account.id
+    db.commit()
+    apply_snapshot(db, CatalogSnapshot((CatalogProduct(str({dys['unit']}), 'Paquete de prueba'),)))
+    actor = User(username='vencimientos-test26', role='operator', password_hash='!')
+    db.add(actor)
+    db.flush()
+    expires = expiries.today() + timedelta(days=5)
+    expiries.create(db, {{'request_key': str(uuid4()), 'expires_on': expires.isoformat(),
+        'product_id': db.scalar(select(RestockProduct.id).where(RestockProduct.external_id == str({dys['unit']})))}}, actor.id)
+    db.commit()
+    result['expires'] = f'{{expires:%d/%m}}'
 print(json.dumps(result))
 """)
     return dys, arca
