@@ -17,6 +17,7 @@ from mostrador.product_grid import ProductGrid, fit_lines, short_presentation
 from mostrador.checkout import CheckoutStore
 from mostrador.checkout_dialog import CheckoutDialog
 from mostrador.drafts import DraftCart
+from mostrador.expiries import ExpiryChecks
 from mostrador.scale import ScaleError
 from mostrador.scale_panel import ScalePanel, weight_text
 
@@ -195,6 +196,8 @@ class SalePanel(tk.Frame):
         self.catalog = catalog
         self.cart = cart
         self.checkout = CheckoutStore(cart.store)
+        self.expiries = ExpiryChecks(arca, self.after, self.show_expiry)
+        self.expiry_labels = {}
         self.arca = arca
         self.intake = intake
         self.on_change = on_change
@@ -326,6 +329,8 @@ class SalePanel(tk.Frame):
         self.undo_button = ttk.Button(header, text="↶ Deshacer", command=self.undo, style="Ghost.TButton")
         self.undo_button.pack(side="right", padx=(0, 4))
 
+        self.expiry_status = tk.Label(ticket, text="Vencimiento sin datos", background=theme.SURFACE,
+                                      foreground=theme.MUTED, font=(theme.FAMILY, 9))
         self.scale = ScalePanel(ticket, self.catalog.path.with_name("balanza.json"))
         self.scale.grid(row=3, column=0, sticky="ew", padx=16, pady=(10, 0))
         self.capture_button = ttk.Button(self.scale, text="Capturar peso · Enter", style="Accent.TButton",
@@ -663,6 +668,31 @@ class SalePanel(tk.Frame):
         self.query.set("")
         self.focus_search()
 
+        if line.product is not None:
+            self.expiries.check(line.product.id)
+
+    def update_expiry_status(self):
+        if None in self.expiries.messages.values():
+            if not self.expiry_status.winfo_manager():
+                self.expiry_status.grid(row=2, column=0, sticky="w", padx=16)
+        else:
+            self.expiry_status.grid_remove()
+
+    def show_expiry(self, product_id, message):
+        self.update_expiry_status()
+        for label in self.expiry_labels.get(product_id, []):
+            if message:
+                label.configure(text=message)
+                label.grid(row=2, column=0, columnspan=3, sticky="w")
+            else:
+                label.grid_remove()
+        index = self.selected_index
+        if message and index is not None:
+            product = self.cart.lines[index].product
+            if product and product.id == product_id:
+                self.lines_canvas.update_idletasks()
+                self.see_line(index)
+
     # Venta rápida ----------------------------------------------------------
     def refresh_categories(self):
         index = self.category.current()
@@ -782,6 +812,10 @@ class SalePanel(tk.Frame):
         return self.line_photos[product_id]
 
     def refresh_lines(self, select=None):
+        self.expiry_labels.clear()
+        self.expiries.keep(self.cart.order.id if self.cart.order else None,
+                           {line.product.id for line in self.cart.lines if line.product})
+        self.update_expiry_status()
         if select is not None:
             self.selected_index = select
         if self.selected_index is not None and self.selected_index >= len(self.cart.lines):
@@ -848,6 +882,14 @@ class SalePanel(tk.Frame):
                  font=(theme.FAMILY, 11, "bold")).grid(row=0, column=2, sticky="ne", padx=(8, 0))
         controls = tk.Frame(row, background=background)
         controls.grid(row=1, column=2, sticky="e", pady=(4, 0))
+        if line.product is not None:
+            warning = tk.Label(row, background=background, foreground=theme.RED, wraplength=290,
+                               justify="left", font=(theme.FAMILY, 10, "bold"))
+            self.expiry_labels.setdefault(line.product.id, []).append(warning)
+            message = self.expiries.messages.get(line.product.id)
+            if message:
+                warning.configure(text=message)
+                warning.grid(row=2, column=0, columnspan=3, sticky="w")
         widgets = [row, picture, name]
         if line.product is not None and line.net_grams is None:
             minus = self.round_button(controls, "−", lambda i=index: self.step_quantity(-1, i), background)

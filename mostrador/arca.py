@@ -206,7 +206,7 @@ class ArcaClient:
                             max_response=MAX_PDF_RESPONSE, pdf=True)
 
     def request(self, method, path, expected, *, body=None, operator_token=None, errors=None,
-                error_details=False, max_response=MAX_RESPONSE, pdf=False, allow_null=False):
+                error_details=False, max_response=MAX_RESPONSE, pdf=False, allow_null=False, timeout=TIMEOUT):
         url = urlsplit(self.station.origin)
         headers = {"Accept": "application/pdf" if pdf else "application/json"}
         if path.startswith(POS_PREFIX):
@@ -226,9 +226,9 @@ class ArcaClient:
         expired = Event()
         try:
             # Direct HTTPS to the configured origin, without proxy or redirect handling.
-            with closing(http.client.HTTPSConnection(url.hostname, url.port, timeout=TIMEOUT, context=context)) as conn:
+            with closing(http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout, context=context)) as conn:
                 conn.connect()
-                deadline = Timer(TIMEOUT, _interrupt, args=(conn.sock, expired))
+                deadline = Timer(timeout, _interrupt, args=(conn.sock, expired))
                 deadline.daemon = True
                 deadline.start()
                 try:
