@@ -204,7 +204,7 @@ class CounterWindow:
                 text += " · sin turno"
             self.operator_label.configure(text=f"👤 {session.operator}")
         elif arca.offline and arca.session is not None:
-            text, tone = "ARCA sin conexión · sólo efectivo", "warn"
+            text, tone = "ARCA sin conexión · sin pagos electrónicos", "warn"
             self.operator_label.configure(text=f"👤 {arca.session.operator}")
         elif arca.client is None:
             text, tone = "ARCA sin configurar", "idle"
@@ -216,9 +216,9 @@ class CounterWindow:
         counts = re.search(r"Pendientes (\d+) · Para revisar (\d+)", arca.sales_status.get())
         pending, review = (int(value) for value in counts.groups()) if counts else (0, 0)
         if review:
-            self.sales_pill.show(f"{review} venta{'s' if review != 1 else ''} para revisar", "error")
+            self.sales_pill.show(f"{review} {'operaciones' if review != 1 else 'operación'} para revisar", "error")
         elif pending:
-            self.sales_pill.show(f"{pending} venta{'s' if pending != 1 else ''} sin enviar a ARCA", "warn")
+            self.sales_pill.show(f"{pending} {'operaciones' if pending != 1 else 'operación'} sin enviar a ARCA", "warn")
         if review or pending:
             self.sales_pill.pack(side="left", after=self.arca_pill)
         else:

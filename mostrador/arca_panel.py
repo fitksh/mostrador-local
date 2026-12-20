@@ -15,10 +15,11 @@ from mostrador.cart import CartError
 from mostrador.cash import CashStore
 from mostrador.cash_panel import CashWindow
 from mostrador.checkout import SaleContext
-from mostrador.credit_checkout import SELL_ON_ACCOUNT, CreditCheckout, CreditResult
+from mostrador.credit_accounts import CreditAccounts
+from mostrador.credit_checkout import COLLECT_CREDIT, SELL_ON_ACCOUNT, CreditCheckout, CreditResult
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
-from mostrador.fiados import READ_CREDIT, FiadosClient
+from mostrador.fiados import CREATE_CUSTOMER, READ_CREDIT, FiadosClient
 from mostrador.fiados_panel import FiadosWindow
 from mostrador.sale_billing_panel import BillingWindow
 from mostrador.sale_history_panel import HistoryWindow
@@ -52,6 +53,10 @@ class ArcaPanel(ttk.Frame):
         self.sales_timer = None
         self.dialog = None
         self.fiados = None
+        self.credit_windows = set()
+        self.next_credit_refresh = 0
+        self.next_credit_retry = 0
+        self.credit_notice = ""
         self.cash_window = None
         self.billing_window = None
         self.history_window = None
@@ -107,9 +112,87 @@ class ArcaPanel(ttk.Frame):
     def cash_store(self):
         return CashStore(self.outbox.drafts) if self.outbox is not None else None
 
-    def run_credit(self, permission, *, pending=None, account=None, stage=None, accept, reject):
+    @property
+    def credit_session(self):
+        if (self.offline and self.session and not self.logout_pending
+                and self.session.info.expires_at > datetime.now(timezone.utc)):
+            return self.session
+        return self.online_session
+
+    @property
+    def accounts(self):
+        session = self.credit_session
+        if self.outbox and self.client and session and READ_CREDIT in session.info.permissions:
+            return CreditAccounts(self.outbox.drafts, self.client.station.origin, session)
+        return None
+
+    def reload_accounts(self):
+        for window in tuple(self.credit_windows):
+            window.reload_accounts()
+
+    def sync_credit(self, *, force=False):
+        if force:
+            self.next_credit_refresh = 0
         session, client = self.online_session, self.client
-        shift = self.selected_shift
+        if (self.job is not None or self.editing or not session or not client or not self.outbox
+                or READ_CREDIT not in session.info.permissions):
+            return
+        accounts, checkout = self.accounts, self.credit_checkout
+        now = monotonic()
+        creation = operation = None
+        if now >= self.next_credit_retry:
+            try:
+                if CREATE_CUSTOMER in session.info.permissions:
+                    creation = accounts.next_creation()
+                operation = checkout.next_offline(client.station.origin, session)
+            except sqlite3.Error:
+                self.credit_notice = "No se pudo leer la cola de Fiados."
+                return
+        refresh = now >= self.next_credit_refresh
+        if not (refresh or creation or operation):
+            return
+        # Enviar primero la cola, sin descargar todas las páginas por cada venta.
+        if refresh and not (creation or operation):
+            self.next_credit_refresh = now + 180
+        self.next_credit_retry = now + 5
+
+        def sync():
+            api = FiadosClient(client, session)
+            if creation:
+                accounts.register(api, creation)
+            elif operation:
+                permission = SELL_ON_ACCOUNT if operation.kind == "sale" else COLLECT_CREDIT
+                if permission not in session.info.permissions:
+                    return "Falta permiso para enviar una operación de Fiados."
+                result = checkout.deliver(client, session, operation)
+                if result.problem:
+                    raise ArcaError(result.problem)
+                if result.state == "pending":
+                    return result.message
+            if refresh and not (creation or operation) and not accounts.refresh(api):
+                return "Hay operaciones sin confirmar. Se conservan los saldos afectados."
+            return ""
+
+        def finished(notice):
+            self.credit_notice = notice
+            if not notice:
+                self.next_credit_retry = 0
+                if operation or creation:
+                    self.next_credit_refresh = 0
+            self.reload_accounts()
+
+        def failed(problem):
+            self.credit_notice = problem.value
+            self.next_credit_refresh = monotonic() + 30
+            if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
+                self.connection_lost(problem)
+            self.reload_accounts()
+
+        self.start(sync, finished, reject=failed, update_connection=False)
+
+    def run_credit(self, permission, *, pending=None, account=None, stage=None, accept, reject):
+        session, client = self.credit_session, self.client
+        shift = session.info.active_cash_shift if session else None
         checkout = self.credit_checkout
         if session is None or client is None:
             reject("Verificá la conexión con ARCA antes de operar con Fiados.")
@@ -122,6 +205,34 @@ class ArcaPanel(ttk.Frame):
             return
         if pending is None and shift is None:
             reject(NO_SHIFT)
+            return
+
+        if self.offline:
+            if pending:
+                reject("Volvé a conectarte para consultar la confirmación.")
+                return
+            if not {READ_CREDIT, permission} <= session.info.permissions:
+                reject("El operador no tiene permiso para esta operación.")
+                return
+            try:
+                if permission == SELL_ON_ACCOUNT:
+                    self.sale_context()
+                people, _, _ = self.accounts.read()
+                fresh = people.get(account.customer_id)
+                if not fresh or fresh != account:
+                    reject("Cambió la cuenta. Volvé a elegirla para confirmar el saldo.")
+                    return
+                saved = stage(checkout, client.station.origin, session, shift, fresh)
+            except (CartError, sqlite3.Error) as error:
+                reject(str(error))
+                return
+            self.reload_accounts()
+            accept(CreditResult("queued", "Guardado sin conexión · Pendiente de envío a ARCA.",
+                                sale=saved if permission == SELL_ON_ACCOUNT else None))
+            return
+        if account and isinstance(account.customer_id, str):
+            self.sync_credit(force=True)
+            reject("El alta todavía está pendiente. Volvé a elegir la cuenta cuando se sincronice.")
             return
 
         def run():
@@ -154,6 +265,8 @@ class ArcaPanel(ttk.Frame):
             if result.problem in NETWORK_DOWN or result.problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
                 self.connection_lost(result.problem)
             self.refresh_sales_status()
+            self.next_credit_refresh = 0
+            self.reload_accounts()
             accept(result)
 
         self.start(run, finished, reject=lambda problem: reject(problem.value))
@@ -204,11 +317,13 @@ class ArcaPanel(ttk.Frame):
             return
         try:
             stations = self.outbox.stations()
+            accounts = self.accounts
+            credits = accounts.queue() if accounts else []
         except sqlite3.Error:
             self.sales_status.set("Envío de ventas · No se pudo consultar la cola.")
             return
-        pending = sum(station.pending for station in stations)
-        review = sum(station.review for station in stations)
+        pending = sum(station.pending for station in stations) + sum(reason is None for _, reason in credits)
+        review = sum(station.review for station in stations) + sum(reason is not None for _, reason in credits)
         last = max((station.last_confirmation for station in stations if station.last_confirmation), default=None)
         self.sales_status.set(f"Envío de ventas · Pendientes {pending} · Para revisar {review}"
                               f" · Última confirmación {_local_confirmation(last)}")
@@ -217,6 +332,10 @@ class ArcaPanel(ttk.Frame):
         text = [self.sales_status.get()]
         if self.outbox is not None:
             try:
+                accounts = self.accounts
+                if accounts:
+                    for identifier, reason in accounts.queue():
+                        text.append(f"Fiados · {identifier}\n{reason or 'Pendiente de confirmación en ARCA.'}")
                 for station in self.outbox.stations():
                     text.append(f"Puesto {station.station_id}\nPendientes {station.pending} · "
                                 f"Para revisar {station.review} · {_local_confirmation(station.last_confirmation)}")
@@ -234,6 +353,7 @@ class ArcaPanel(ttk.Frame):
         self.refresh_sales_status()
         session, client = self.online_session, self.client
         self.check_catalog_report(client, session)
+        self.sync_credit()
         if (self.job is None and not self.editing and self.outbox is not None and client is not None
                 and session is not None and "sell" in session.info.permissions):
             try:
@@ -406,6 +526,9 @@ class ArcaPanel(ttk.Frame):
         if session.info.expires_at <= datetime.now(timezone.utc):
             self.clear_session("Sesión vencida. Volvé a ingresar.")
             return
+        if not self.verified or self.session is None or self.session.token != session.token:
+            self.next_credit_refresh = self.next_credit_retry = 0
+            self.credit_notice = ""
         self.session = session
         self.verified = True
         self.offline = False
@@ -487,7 +610,7 @@ class ArcaPanel(ttk.Frame):
             except CartError:
                 session_status = "Sesión sin verificar"
             else:
-                session_status = f"Operador {self.session.operator} · Efectivo sin conexión habilitado"
+                session_status = f"Operador {self.session.operator} · Operación sin conexión habilitada"
         elif self.session is not None:
             session_status = "Sesión sin verificar"
         else:
@@ -511,8 +634,8 @@ class ArcaPanel(ttk.Frame):
         if shift:
             detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone():%d/%m/%Y %H:%M}\n"
         self.detail.set(detail + self.summary.get() + self.catalog_report_notice)
-        if self.fiados is not None:
-            self.fiados.render()
+        for window in tuple(self.credit_windows):
+            window.render()
         if self.cash_window is not None and self.cash_window.state() != "withdrawn":
             self.cash_window.render()
         if self.billing_window is not None and self.billing_window.state() != "withdrawn":

@@ -51,7 +51,7 @@ class CheckoutDialog(CenteredDialog):
         self.credit_amount = tk.StringVar(self)
         self.credit_identity = tk.StringVar(self)
         if self.context and self.context.offline:
-            tk.Label(parent, text="Sin conexión a ARCA · Sólo efectivo", background=theme.AMBER_SOFT,
+            tk.Label(parent, text="Sin conexión a ARCA · Sin pagos electrónicos", background=theme.AMBER_SOFT,
                      foreground=theme.AMBER, font=(theme.FAMILY, 10, "bold"), padx=10, pady=6).pack(
                 fill="x", pady=(0, 8))
         header = ttk.Frame(parent)
@@ -292,7 +292,12 @@ class CheckoutDialog(CenteredDialog):
             self.summary.set(f"Cuenta {self.credit_pending.customer_id} · Confirmación pendiente\n{self.credit_pending.id}")
         online = bool(self.context and not self.context.offline and not self.verifying and not self.credit_pending)
         session = self.arca.online_session
-        credit_enabled = bool(online and session and {READ_CREDIT, SELL_ON_ACCOUNT} <= session.info.permissions)
+        if self.context and getattr(self.arca, "offline", False):
+            session = self.arca.credit_session
+            online = False
+        credit_enabled = bool(self.context and not self.verifying and not self.credit_pending and session
+                              and {READ_CREDIT, SELL_ON_ACCOUNT} <= session.info.permissions
+                              and (online or not self.attempts))
         for button, enabled in ((self.choose_customer, credit_enabled), (self.credit_entry, credit_enabled and self.account),
                                 (self.clear_customer, self.account and not self.verifying and not self.credit_pending),
                                 (self.cash_entry, not self.verifying and not self.credit_pending)):
@@ -313,7 +318,7 @@ class CheckoutDialog(CenteredDialog):
             credit = self.fiado_amount()
             balance -= credit
             if self.account:
-                self.credit_identity.set(f"{account_caption(self.account)}\nSaldo al consultar {money(self.account.balance)}"
+                self.credit_identity.set(f"{account_caption(self.account)}\nSaldo provisorio {money(self.account.balance)}"
                                          f" · Proyectado {money(self.account.balance + credit)}")
             due, change = cash_summary(balance, self.cash_received())
         except CartError as error:
@@ -407,10 +412,17 @@ class CheckoutDialog(CenteredDialog):
                 return
             person = self.account
             if not messagebox.askyesno("Confirmar compra fiada",
-                f"{account_caption(person)}\nSaldo al consultar {money(person.balance)}\n"
+                f"{account_caption(person)}\nSaldo provisorio {money(person.balance)}\n"
                 f"Compra fiada {money(amount)}\nSaldo proyectado {money(person.balance + amount)}",
                 default=messagebox.NO, parent=self,
             ):
+                return
+            try:
+                current = self.check_context()
+                if current.offline != context.offline:
+                    raise CartError("Cambió la conexión. Revisá la cuenta y confirmá de nuevo.")
+            except CartError as error:
+                self.show_error(error)
                 return
             attempts = list(self.attempts)
             store, order, catalog_revision = self.store, self.order, self.catalog_revision
@@ -418,10 +430,12 @@ class CheckoutDialog(CenteredDialog):
             def stage(checkout, origin, _session, shift, fresh):
                 if context.shift_id != shift.shift_id:
                     raise CartError("Cambió el turno de la venta. Volvé a abrir Cobrar.")
-                store.confirm(order, context, received, catalog_revision, displayed_attempts=attempts,
-                              credit=(fresh.customer_id, amount),
-                              stage=lambda db, row, order_id: checkout.stage_sale(origin, db, row, order_id))
-                return checkout.pending(order.id)
+                receipt = store.confirm(
+                    order, context, received, catalog_revision, displayed_attempts=attempts,
+                    credit=(fresh.customer_id, amount),
+                    stage=lambda db, row, order_id: checkout.stage_sale(origin, db, row, order_id),
+                )
+                return receipt if context.offline else checkout.pending(order.id)
 
             options.update(account=person, stage=stage)
         self.verifying = True
@@ -442,6 +456,8 @@ class CheckoutDialog(CenteredDialog):
             self.credit_status = (f"Confirmada en ARCA · Cuenta {result.account.customer_id} · "
                                   f"Saldo vigente {money(result.account.balance)}." if result.account
                                   else "Confirmada en ARCA · Saldo sin verificar.")
+            if result.state == "queued":
+                self.credit_status = result.message
             self.arca.refresh_fiados(result.account)
             self.cancel()
             return

@@ -273,8 +273,8 @@ class CheckoutStore:
             occurred_at = datetime.now(timezone.utc)
             grant = context.offline_cash
             valid_grant = grant is not None and grant.valid_at(occurred_at)
-            if context.offline and (credit or attempts or not catalog_revision or not valid_grant):
-                raise CartError("Sin conexión sólo podés guardar efectivo con autorización y catálogo de venta vigentes.")
+            if context.offline and (attempts or not catalog_revision or not valid_grant):
+                raise CartError("Sin conexión podés guardar efectivo o fiado con autorización y catálogo de venta vigentes.")
             total = current.total
             balance = total - confirmed_electronic(attempts)
             if credit is not None:
@@ -284,9 +284,18 @@ class CheckoutStore:
             if due:
                 raise CartError("El importe recibido no cubre el saldo del pedido.")
 
-            sequence, = db.execute("""
-                SELECT COALESCE(MAX(station_sale_seq), 0) + 1 FROM local_sale WHERE station_id = ? AND shift_id = ?
+            last, = db.execute("""
+                SELECT COALESCE(MAX(station_sale_seq), 0) FROM local_sale WHERE station_id = ? AND shift_id = ?
             """, (origin[0], origin[2])).fetchone()
+            # Desde la versión 11 puede haber varias ventas fiadas aún sin recibo.
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 11:
+                reserved, = db.execute("""
+                    SELECT COALESCE(MAX(json_extract(command, '$.station_sale_seq')), 0) FROM credit_operation
+                    WHERE kind = 'sale' AND json_extract(command, '$.station_id') = ?
+                          AND json_extract(command, '$.shift_id') = ?
+                """, (origin[0], origin[2])).fetchone()
+                last = max(last, reserved)
+            sequence = last + 1
             payments = [dict(method=item.method, amount=f"{item.amount:.2f}", status="declared" if item.declared else "confirmed",
                              confirmation_reference=item.reference) for item in attempts]
             if balance:
@@ -301,6 +310,8 @@ class CheckoutStore:
             snapshot_data = dict(currency="ARS", catalog_revision=catalog_revision, lines=lines, payments=payments)
             if credit is not None:
                 snapshot_data["customer_id"] = customer_id
+                if context.offline:
+                    snapshot_data["offline"] = True
             if credit is None and not attempts and valid_grant:
                 snapshot_data["offline_authorization_id"] = str(grant.authorization_id)
                 snapshot_data["supports_sale_origin"] = grant.supports_sale_origin

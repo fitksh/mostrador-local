@@ -1,6 +1,7 @@
 """Client for the central Fiados accounts shared with ARCA's web interface."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -29,7 +30,7 @@ CREATE_ERRORS = {
 
 @dataclass(frozen=True)
 class Account:
-    customer_id: int
+    customer_id: int | str
     name: str
     alias: str
     phone: str | None
@@ -43,6 +44,18 @@ class Account:
                 or not re.fullmatch(r"(0|[1-9][0-9]*)\.00", balance)):
             raise ValueError
         return cls(_identifier(value["customer_id"]), name, alias, phone, int(balance[:-3]))
+
+
+def _fold(text):
+    return "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c))
+
+
+def filter_accounts(accounts, query):
+    terms = _fold(query).split()
+    def matches(person):
+        text = _fold(f"{person.name} {person.alias} {person.phone or ''}")
+        return all(term in text for term in terms)
+    return sorted(filter(matches, accounts), key=lambda p: (_fold(p.name), _fold(p.alias), str(p.customer_id)))
 
 
 @dataclass(frozen=True)
@@ -82,6 +95,18 @@ class FiadosClient:
 
     def search(self, query, cursor=None):
         return self._page(CUSTOMERS, Account, cursor, q=query)
+
+    def all_accounts(self):
+        people = []
+        cursor = None
+        while True:
+            page, cursor = self.search("", cursor)
+            for person in page:
+                if people and person.customer_id <= people[-1].customer_id:
+                    raise ArcaError(ArcaProblem.RESPONSE)
+                people.append(person)
+            if cursor is None:
+                return people
 
     def account(self, customer_id):
         record = self.transport.request("GET", f"{CUSTOMERS}/{customer_id}", 200,

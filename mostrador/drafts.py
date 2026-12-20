@@ -12,6 +12,7 @@ from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_tot
 from mostrador.cash import create_cash_schema
 from mostrador.catalog_reporting import create_catalog_report_schema
 from mostrador.checkout import create_checkout_schema
+from mostrador.credit_accounts import migrate_accounts
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.intake import create_intake_schema
 from mostrador.sale_billing import create_billing_schema
@@ -71,6 +72,7 @@ class DraftStore:
                 # NULL distingue un intento anterior de una declaración sin referencia ("").
                 if "declared_reference" not in {row[1] for row in db.execute("PRAGMA table_info(electronic_attempt)")}:
                     db.execute("ALTER TABLE electronic_attempt ADD COLUMN declared_reference TEXT")
+                migrate_accounts(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
