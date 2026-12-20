@@ -13,6 +13,7 @@ from mostrador.window_placement import center_window
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.cart import CartError
 from mostrador.cash import CashStore
+from mostrador.supplier_payments import PaymentQueue
 from mostrador.cash_panel import CashWindow
 from mostrador.checkout import SaleContext
 from mostrador.credit_accounts import CreditAccounts
@@ -48,6 +49,7 @@ class ArcaPanel(ttk.Frame):
         self.outbox = outbox
         self.catalog_reporter = catalog_reporter
         self.catalog_report_job = None
+        self.next_payment_check = 0
         self.next_catalog_check = 0
         self.catalog_report_notice = ""
         self.sales_timer = None
@@ -354,6 +356,16 @@ class ArcaPanel(ttk.Frame):
         session, client = self.online_session, self.client
         self.check_catalog_report(client, session)
         self.sync_credit()
+        if (self.job is None and not self.editing and self.outbox and session and client and not self.logout_pending):
+            payments = PaymentQueue(self.outbox.drafts, client.station.origin, session.info)
+            try:
+                if payments.due():
+                    self.start(lambda: payments.deliver(client, session), self.payment_finished)
+                elif monotonic() >= self.next_payment_check:
+                    self.next_payment_check = monotonic() + 120
+                    self.start(lambda: payments.refresh(client, session), update_connection=False)
+            except sqlite3.Error:
+                pass
         if (self.job is None and not self.editing and self.outbox is not None and client is not None
                 and session is not None and "sell" in session.info.permissions):
             try:
@@ -364,6 +376,10 @@ class ArcaPanel(ttk.Frame):
                 self.start(lambda: sync_next(self.outbox, client, session), self.sales_finished,
                            update_connection=False)
         self.sales_timer = self.after(SALES_INTERVAL_MS, self.scheduled_sales)
+
+    def payment_finished(self, _):
+        if self.cash_window and self.cash_window.state() != "withdrawn":
+            self.cash_window.refresh()
 
     def sales_finished(self, problem):
         if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
@@ -529,6 +545,7 @@ class ArcaPanel(ttk.Frame):
         if not self.verified or self.session is None or self.session.token != session.token:
             self.next_credit_refresh = self.next_credit_retry = 0
             self.credit_notice = ""
+            self.next_payment_check = 0
         self.session = session
         self.verified = True
         self.offline = False

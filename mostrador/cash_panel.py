@@ -5,18 +5,22 @@ import tkinter as tk
 from datetime import datetime, timezone
 from decimal import Decimal
 from tkinter import ttk
+from tkinter.scrolledtext import ScrolledText
 
 from mostrador.connection_ui import CONNECTED
 from mostrador.window_placement import center_window
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError, money
-from mostrador.cash import CashClient, ready_stations, shift_summary
+from mostrador.cash import CashClient, ready_stations, closing_lines, cash_equation, difference_label
+from mostrador.thermal_ticket import TicketError, print_closing
 from mostrador.checkout import read_amount
 from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
+from mostrador.payment_dialog import PaymentDialog, PaymentHistory
+from mostrador.supplier_payments import PaymentQueue
 from mostrador.sale_sync import NETWORK_DOWN, sync_next
 
-CASH_READ = {"sell", "open_cash", "move_cash", "close_cash", "collect_credit"}
+CASH_READ = {"sell", "open_cash", "move_cash", "close_cash", "collect_credit", "void_sale"}
 TITLES = {"open_shift": "Apertura", "cash_movement": "Movimiento", "cash_checkpoint": "Preparación",
           "close_shift": "Cierre", "cancel": "Cancelación"}
 
@@ -51,16 +55,22 @@ class CashWindow(tk.Toplevel):
         self.message = tk.StringVar(self)
         self.header = tk.StringVar(self)
         self.totals = tk.StringVar(self)
-        self.summary = tk.StringVar(self)
+        self.summary_text = ""
 
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, textvariable=self.header, justify="left", wraplength=580).pack(anchor="w")
         ttk.Label(frame, textvariable=self.totals, justify="left", wraplength=580).pack(anchor="w", pady=(8, 4))
-        ttk.Label(frame, textvariable=self.summary, justify="left", wraplength=580).pack(anchor="w", pady=(0, 4))
+        status = ttk.Frame(frame)
+        status.pack(fill="x")
+        ttk.Label(status, text="Resumen del turno").pack(side="left")
+        self.balance = ttk.Label(status)
+        self.balance.pack(side="right")
+        self.summary = ScrolledText(frame, state="disabled", height=12, width=86, wrap="word",
+                                    font="TkDefaultFont", padx=8, pady=6, spacing3=4)
         rows = ttk.Frame(frame)
         rows.pack(fill="x", pady=(4, 0))
-        self.stations = ttk.Treeview(rows, columns=("seq", "state"), show="tree headings", height=5)
+        self.stations = ttk.Treeview(rows, columns=("seq", "state"), show="tree headings", height=3)
         self.stations.heading("#0", text="Puesto")
         self.stations.heading("seq", text="Última secuencia")
         self.stations.heading("state", text="Confirmación")
@@ -73,25 +83,29 @@ class CashWindow(tk.Toplevel):
         self.stations.pack(side="left", fill="x", expand=True)
         ttk.Label(frame, textvariable=self.message, justify="left", wraplength=580).pack(anchor="w", pady=(8, 0))
         actions = ttk.Frame(frame)
-        actions.pack(fill="x", pady=(8, 0))
+        actions.pack(side="bottom", fill="x", pady=(8, 0), before=status)
+        self.summary.pack(fill="both", expand=True, before=rows)
+        actions.columnconfigure((0, 1, 2), weight=1)
         self.buttons = {}
         for index, (key, label, command) in enumerate((
             ("refresh", "Consultar caja", self.refresh), ("open", "Abrir turno…", self.open_shift),
             ("deposit", "Registrar ingreso…", lambda: self.move("deposit")),
             ("withdrawal", "Registrar retiro…", lambda: self.move("withdrawal")),
+            ("payment", "Pago a proveedor", self.pay),
+            ("history", "Pagos y anulaciones…", self.payments),
+            ("print", "Imprimir resumen", self.print_summary),
             ("prepare", "Preparar o actualizar cierre", self.prepare),
             ("cancel", "Cancelar preparación", self.cancel_prepare),
             ("close", "Confirmar arqueo…", self.close_shift), ("recover", "Recuperar operación", self.recover),
         )):
             button = self.buttons[key] = ttk.Button(actions, text=label, command=command)
-            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=3, pady=3)
+            button.grid(row=index // 3, column=index % 3, sticky="ew", padx=3, pady=3)
         self.render()
 
     @property
     def session(self):
         session = self.panel.session
-        if (session and not self.panel.logout_pending and session.info.expires_at > datetime.now(timezone.utc)
-                and session.info.permissions & CASH_READ):
+        if session and not self.panel.logout_pending and session.info.expires_at > datetime.now(timezone.utc):
             return session
         return None
 
@@ -100,6 +114,9 @@ class CashWindow(tk.Toplevel):
         self.deiconify()
         self.lift()
         self.refresh()
+
+    def queue(self):
+        return PaymentQueue(self.panel.cash_store.drafts, self.panel.client.station.origin, self.session.info)
 
     def context(self):
         session, store = self.session, self.panel.cash_store
@@ -114,16 +131,20 @@ class CashWindow(tk.Toplevel):
 
     def render(self):
         session = self.session
-        try:
-            shift_id, pending, progress = self.context()
-        except sqlite3.Error:
-            shift_id = pending = progress = None
-            self.panel_state("No se pudo leer la base operativa de caja.")
-            return
         if not session or self.panel.cash_store is None:
-            self.panel_state("Ingresá un operador con acceso a caja y una base operativa disponible.")
+            self.panel_state("Ingresá un operador y verificá que la base operativa esté disponible.")
             return
         info = session.info
+        try:
+            shift_id, pending, progress = self.context()
+            queue = self.queue()
+            snapshot = queue.snapshot()
+            payment_shift = queue.current or (snapshot.get("shift_id") if not info.permissions & CASH_READ else None)
+            queued = queue.pending()
+            local = queue.expected(payment_shift, snapshot) if payment_shift else None
+        except sqlite3.Error:
+            self.panel_state("No se pudo leer la base operativa de caja.")
+            return
         current = info.active_cash_shift
         active = current is not None and str(current.shift_id) == shift_id
         paused = progress is not None and progress.paused
@@ -137,6 +158,8 @@ class CashWindow(tk.Toplevel):
                 heading += " · Cobros pausados"
         if pending:
             heading += f"\n{TITLES[pending.kind]} pendiente de confirmar · {pending.id}"
+        if queued:
+            heading += f"\nPagos y altas pendientes de envío o revisión · {len(queued)}"
         self.header.set(heading)
 
         report = self.report if (self.report and self.report_token == session.token
@@ -149,8 +172,7 @@ class CashWindow(tk.Toplevel):
         if close_id or (closed and fresh):
             detail = f"Cierre confirmado · {close_id}" if close_id else "Cierre confirmado por ARCA"
             if closed:
-                detail += (f"\nEsperado {money(Decimal(central['expected_cash']))} · "
-                           f"Contado {money(Decimal(central['counted_cash']))} · Diferencia {money(Decimal(central['difference']))}")
+                detail += f" · Esperado {money(Decimal(central['expected_cash']))}"
             else:
                 detail += "\nConsultá ARCA para ver la diferencia."
         elif central:
@@ -158,9 +180,25 @@ class CashWindow(tk.Toplevel):
             detail += f"\nFondo {money(Decimal(central['opening_cash']))} · Esperado {money(Decimal(central['expected_cash']))}"
         else:
             detail = "Resumen provisional · Falta consultar ARCA." if shift_id else "Sin turno abierto para este cajón."
+        if payment_shift and not closed:
+            if local is not None and (not fresh or (progress and progress.pending)) and (
+                    not central or Decimal(central["expected_cash"]) != local):
+                detail = f"Esperado local {money(local)} · Última lectura y pagos de este puesto"
+            elif queued and local is None:
+                detail += "\nPago guardado. Falta actualizar el saldo de caja."
+            if not info.permissions & CASH_READ:
+                detail = f"Turno {payment_shift} · Pagos a proveedores"
         self.totals.set(detail)
-        lines = shift_summary(report, cash=False)
-        self.summary.set("Resumen del turno\n" + "\n".join(lines) if lines else "")
+        valid = bool(report and report.get("totals"))
+        try:
+            lines = closing_lines(report, include_count=False)
+            if queued and lines:
+                lines.insert(0, "Resumen de ArcaDyS · Los pagos pendientes todavía no están incluidos.")
+            if valid and not report.get("closing"):
+                cash_equation(report)
+        except CartError as error:
+            lines, valid = [str(error)], False
+        self.set_summary(lines, central)
         self.render_stations(report)
 
         ready = self.panel.job is None and not self.panel.editing
@@ -169,9 +207,12 @@ class CashWindow(tk.Toplevel):
         enabled = {
             "refresh": ready, "open": online and current is None and info.cash_register_id and "open_cash" in info.permissions,
             "deposit": can_move, "withdrawal": can_move,
+            "payment": ready and payment_shift and not paused and not closed and pending is None,
+            "history": ready and (payment_shift or queued),
+            "print": ready and valid and fresh and not (progress and progress.pending),
             "prepare": ready and pending is None and active,
             "cancel": ready and pending is None and active and paused,
-            "close": online and active and paused and not progress.pending and fresh and ready_stations(report)
+            "close": online and active and paused and not progress.pending and fresh and valid and ready_stations(report)
                      and "close_cash" in info.permissions,
             "recover": ready and pending is not None,
         }
@@ -181,10 +222,35 @@ class CashWindow(tk.Toplevel):
     def panel_state(self, text):
         self.header.set(text)
         self.totals.set("")
-        self.summary.set("")
+        self.set_summary([], None)
         self.render_stations(None)
         for button in self.buttons.values():
             button.state(["disabled"])
+
+    def set_summary(self, lines, shift):
+        text = "\n".join(lines)
+        label, color = difference_label(shift) if shift else ("", "#425466")
+        self.balance.configure(text=label, foreground=color)
+        if text != self.summary_text:
+            self.summary.configure(state="normal")
+            self.summary.delete("1.0", "end")
+            self.summary.insert("1.0", text)
+            self.summary.configure(state="disabled")
+            self.summary_text = text
+
+    def print_summary(self):
+        report, drafts = self.report, self.panel.cash_store.drafts
+
+        def send():
+            try:
+                print_closing(drafts, report)
+                return "Resumen enviado a la impresora."
+            except (TicketError, CartError) as error:
+                return str(error)
+
+        self.message.set("Imprimiendo resumen…")
+        self.panel.start(send, self.message.set, reject=lambda _: self.message.set(
+            "No se pudo confirmar la impresión. Revisá la térmica."), update_connection=False)
 
     def render_stations(self, report):
         self.stations.delete(*self.stations.get_children())
@@ -238,6 +304,8 @@ class CashWindow(tk.Toplevel):
     @staticmethod
     def _read(api, store, shift_id=None):
         info = api.session.info
+        if not info.permissions & CASH_READ:
+            return None
         if shift_id is None:
             current = info.active_cash_shift
             shift_id = current.shift_id if current else store.last_paused_shift(info.station_id)
@@ -250,9 +318,40 @@ class CashWindow(tk.Toplevel):
 
         def task(transport, session, store, _outbox):
             updated = transport.refresh(session)
+            self._refresh_payments(transport, updated, store)
             return updated, self._read(CashClient(transport, updated), store), ""
 
         self._run(task, "Consultando ARCA…")
+
+    @staticmethod
+    def _refresh_payments(transport, session, store):
+        try:
+            PaymentQueue(store.drafts, transport.station.origin, session.info).refresh(transport, session)
+        except ArcaError as error:
+            if error.problem in NETWORK_DOWN or error.problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
+                raise
+
+    def pay(self):
+        self._payment_form(False)
+
+    def payments(self):
+        self._payment_form(True)
+
+    def _payment_form(self, history):
+        self.panel.editing = True
+        try:
+            queue = self.queue()
+            shift = queue.current or queue.snapshot().get("shift_id")
+            dialog = (PaymentHistory(self, queue, shift) if history else
+                      PaymentDialog(self, queue, shift, self.session))
+            if dialog.result:
+                self.fresh = False
+                self.message.set("Operación guardada. Consultá el estado en Pagos y anulaciones.")
+        except sqlite3.Error:
+            self.message.set("No se pudo acceder a la base de pagos.")
+        finally:
+            self.panel.editing = False
+            self.render()
 
     def _form(self, title, fields, parse, note=None):
         self.panel.editing = True
@@ -293,7 +392,7 @@ class CashWindow(tk.Toplevel):
             return
         shift = report["shift"]
         title = f"Confirmar arqueo · Esperado {money(Decimal(shift['expected_cash']))}"
-        note = "Resumen del turno\n" + "\n".join(shift_summary(report))
+        note = cash_equation(report)
         amount = self._form(title, (("Efectivo contado $", "", False, "amount"),), _amount, note)
         if amount is not None:
             self._submit("close_shift", shift_id=shift["shift_id"], counted_cash=amount, reviewed=report)
@@ -335,6 +434,7 @@ class CashWindow(tk.Toplevel):
                 return updated, self._read(api, store, shift_id or (pending and pending.command.get("shift_id"))), str(error)
             target = resource if action == "open_shift" else operation.command["shift_id"]
             updated = transport.refresh(updated)
+            self._refresh_payments(transport, updated, store)
             message = f"{TITLES[action]} · Confirmación de ARCA {operation.id}"
             if action == "cash_checkpoint" and operation.command["pending_operations"]:
                 message = ("El puesto sigue pausado y tiene operaciones pendientes. "

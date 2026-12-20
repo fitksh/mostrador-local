@@ -157,9 +157,13 @@ def encode(text, codepage):
 
 
 def escpos(sale, config, *, copy_number=1):
+    return encode_lines(ticket_lines(sale, config.width, copy_number=copy_number), config)
+
+
+def encode_lines(lines, config):
     data = bytearray(INIT + b"\x1bt" + bytes((CODEPAGES[config.codepage],)))
     data += b"\x1bM" + bytes((1 if config.width == 42 else 0,))
-    for style, text in ticket_lines(sale, config.width, copy_number=copy_number):
+    for style, text in lines:
         data += CENTER if style == "center" else LEFT
         data += BOLD_ON if style == "bold" else b""
         data += encode(text, config.codepage) + b"\n"
@@ -242,3 +246,23 @@ class TicketPrinter:
                     last_printed_at = coalesce(excluded.last_printed_at, last_printed_at),
                     last_error = excluded.last_error
             """, (operation_id, 0 if error else 1, None if error else now, error))
+
+
+def print_closing(drafts, report, *, printer=None):
+    from mostrador.cash import closing_lines
+
+    config = load_config(drafts.path.with_name(CONFIG_NAME))
+    if not config:
+        raise TicketError(f"Configurá la impresora del puesto en {CONFIG_NAME}.")
+    shift = report["shift"]
+    title = "Cierre de caja" if shift["status"] == "closed" else "Resumen provisional"
+    lines = [("center", title), ("center", shift["business_date"])]
+    for line in ["Turno " + shift["shift_id"], *closing_lines(report)]:
+        style = "bold" if line.startswith(("Ventas brutas", "Contado", "Movimientos", "Correcciones")) else "left"
+        lines.extend((style, part) for part in textwrap.wrap(_plain(line).replace("−", "-"), config.width))
+    if not _PRINT_LOCK.acquire(blocking=False):
+        raise TicketError("Hay otro ticket en curso. Esperá para imprimir.")
+    try:
+        (printer or printer_for(config)).send("Mostral Caja " + shift["shift_id"], encode_lines(lines, config))
+    finally:
+        _PRINT_LOCK.release()

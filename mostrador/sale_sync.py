@@ -83,6 +83,10 @@ class StationSales:
     last_confirmation: str | None
 
 
+def retry_delay(attempts):
+    return min(300, 5 * 2 ** min(attempts - 1, 6))
+
+
 class SaleOutbox:
     def __init__(self, drafts, *, clock=time):
         self.drafts = drafts
@@ -121,7 +125,7 @@ class SaleOutbox:
                 return None
             # Persist the exact command and an uncertainty marker before any HTTP request.
             # A process interruption leaves the next attempt starting with a lookup.
-            delay = min(300, 5 * 2 ** min(attempts - 1, 6))
+            delay = retry_delay(attempts)
             db.execute("""
                 UPDATE sale_outbox SET attempts = ?, retry_at = ?, command = ? WHERE operation_id = ?
             """, (attempts, now + delay, json.dumps(command, ensure_ascii=False), operation_id))
@@ -171,7 +175,7 @@ class SaleOutbox:
             """, (limit,)).fetchall()
 
 
-def _receipt_time(receipt, operation_id, operation_type="sale"):
+def _receipt_time(receipt, operation_id, operation_type="sale", *, expected_resource=None):
     try:
         kind, origin, resource = (receipt[key] for key in ("operation_type", "operation_id", "resource_id"))
         received_at = _timestamp(receipt["received_at"])
@@ -179,7 +183,9 @@ def _receipt_time(receipt, operation_id, operation_type="sale"):
         raise ArcaError(ArcaProblem.RESPONSE) from None
     if origin != operation_id:
         raise ArcaError(ArcaProblem.RESPONSE)
-    valid_resource = (resource == operation_id if operation_type == "sale"
+    if operation_type == "sale":
+        expected_resource = operation_id
+    valid_resource = (resource == expected_resource if expected_resource is not None
                       else type(resource) is int and 1 <= resource <= 2_147_483_647)
     if kind != operation_type or not valid_resource:
         raise ArcaError(ArcaProblem.RESPONSE, code="operation_id_conflict")

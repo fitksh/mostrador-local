@@ -73,6 +73,8 @@ class DraftStore:
                 if "declared_reference" not in {row[1] for row in db.execute("PRAGMA table_info(electronic_attempt)")}:
                     db.execute("ALTER TABLE electronic_attempt ADD COLUMN declared_reference TEXT")
                 migrate_accounts(db)
+                from mostrador.supplier_payments import create_schema
+                create_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
