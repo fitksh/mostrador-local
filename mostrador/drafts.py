@@ -20,7 +20,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 10
+OPERATIONS_VERSION = 11
 
 
 class DraftError(CartError):
@@ -67,6 +67,9 @@ class DraftStore:
                 create_catalog_report_schema(db)
             if version < 10:
                 create_ticket_schema(db)
+            if version < 11:
+                from mostrador.supplier_payments import create_schema
+                create_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

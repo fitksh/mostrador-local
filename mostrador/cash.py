@@ -110,8 +110,12 @@ class CashStore:
             SELECT COUNT(*) FROM sale_correction_pending
             WHERE station_id = ? AND json_extract(command, '$.shift_id') = ? AND rejection IS NULL
         """, scope).fetchone()
+        payments, = db.execute("""
+            SELECT COUNT(*) FROM supplier_outbox WHERE station_id=? AND shift_id=?
+            AND state IN ('pending', 'review')
+        """, scope).fetchone()
         pause = db.execute("SELECT close_id FROM cash_pause WHERE station_id = ? AND shift_id = ?", scope).fetchone()
-        return CashProgress(max(last_seq, credit_seq), sales + credits + corrections, pause is not None,
+        return CashProgress(max(last_seq, credit_seq), sales + credits + corrections + payments, pause is not None,
                             pause[0] if pause else None)
 
     def freeze(self, station_id, shift_id):
@@ -178,7 +182,8 @@ class CashClient:
     def read(self, shift_id):
         path = f"{CASH_SHIFTS}/{shift_id}"
         if "close_cash" in self.session.info.permissions:
-            report = self.transport.request("GET", path + "/report", 200, **self.options)
+            report = self.transport.request("GET", path + "/report?detail=true", 200,
+                                            max_response=4 * 1024 * 1024, **self.options)
             if report.get("shift", {}).get("shift_id") != str(shift_id) or not isinstance(report.get("stations"), list):
                 raise ArcaError(ArcaProblem.RESPONSE)
             return report
@@ -287,4 +292,87 @@ def _operator_lines(report):
         if len(rows) > 1:
             lines.extend(_line(f"{label} {row[name]}: ventas", Decimal(row["totals"]["sales_net"]),
                                ("efectivo", Decimal(row["totals"]["cash_sales"]))) for row in rows)
+    return lines
+
+
+METHOD_LABELS = {"cash": "Efectivo", "transfer": "Transferencia", "debit": "Débito",
+                 "credit_card": "Crédito", "mercado_pago": "Mercado Pago", "on_account": "A cuenta / fiado"}
+EVENT_LABELS = {"deposit": "Ingreso", "withdrawal": "Retiro", "supplier_payment": "Pago sin retiro",
+                "return": "Devolución", "void": "Anulación"}
+
+
+def cash_terms(report):
+    t = report["totals"]
+    return [
+        ("Fondo inicial", Decimal(report["shift"]["opening_cash"])),
+        ("Ventas en efectivo", Decimal(t["cash_sales"]) - Decimal(t["late_cash"])),
+        ("Cobros de fiado en efectivo", Decimal(t["cash_collections"])),
+        ("Ingresos", Decimal(t["deposits"])),
+        ("Retiros", -Decimal(t["withdrawals"])),
+        ("Devoluciones en efectivo", -Decimal(t["cash_refunds"])),
+    ]
+
+
+def cash_equation(report):
+    terms = cash_terms(report)
+    total = sum(value for _, value in terms)
+    if total != Decimal(report["shift"]["expected_cash"]):
+        raise CartError("El desglose no coincide con el efectivo esperado. Volvé a consultar la caja.")
+    parts = [("" if i == 0 else "+ " if i < 4 else "− ") + label + " " + money(abs(value))
+             for i, (label, value) in enumerate(terms)]
+    return " ".join(parts) + " = Efectivo esperado " + money(total)
+
+
+def difference_label(shift):
+    if shift["counted_cash"] is None:
+        return "Pendiente de recuento", "#425466"
+    delta = Decimal(shift["difference"])
+    label, color = ("Falta", "#b42318") if delta < 0 else ("Sobra", "#975700") if delta else ("Caja exacta", "#137043")
+    return f"Contado {money(Decimal(shift['counted_cash']))} · Diferencia {money(delta)} · {label}", color
+
+
+def _methods(values, *, include_zero=False):
+    return " · ".join(f"{label} {money(Decimal(values.get(key, 0)))}" for key, label in METHOD_LABELS.items()
+                      if include_zero or key in values) or "Sin movimientos"
+
+
+def closing_lines(report, *, include_count=True):
+    if not report or not report.get("closing"):
+        return shift_summary(report)
+    closing, totals = report["closing"], report["totals"]
+    summary = closing["total"]
+    lines = [cash_equation(report)]
+    if include_count:
+        lines.append(difference_label(report["shift"])[0])
+    lines += [
+        f"Ventas brutas {money(Decimal(summary['gross']))} · {summary['tickets']} tickets",
+        _methods(summary["sales"], include_zero=True),
+        f"Ventas netas {money(Decimal(totals['sales_net']))}",
+    ]
+    for station in report["stations"]:
+        row = closing["stations"][station["station_id"]]
+        lines.append(f"Puesto {station['name']} · {row['tickets']} tickets · Bruto {money(Decimal(row['gross']))}"
+                     f" · Neto {money(Decimal(station['totals']['sales_net']))}")
+        lines.append(_methods(row["sales"]))
+    lines.extend([line for line in _operator_lines(report) if line.startswith("Operador ")])
+    lines += [f"Fiado nuevo {money(Decimal(totals['new_debt']))} · Cobrado {money(Decimal(totals['debt_collections']))}",
+              "Cobros de fiado · " + _methods(summary["collections"])]
+    if Decimal(totals["late_sales"]):
+        lines.append(f"Ventas tardías {money(Decimal(totals['late_sales']))} · Fuera del arqueo")
+    if report.get("pending_late_sales"):
+        lines.append(f"Ventas tardías sin resolver · {report['pending_late_sales']}")
+    for title, key in (("Movimientos de caja y pagos", "movements"), ("Correcciones y devoluciones", "corrections")):
+        lines.append(title)
+        if not closing[key]:
+            lines.append("Sin movimientos")
+        for row in closing[key]:
+            parts = [row["time"], row["station"], EVENT_LABELS[row["kind"]], row["supplier"],
+                     row["reason"], METHOD_LABELS.get(row["method"]), money(Decimal(row["amount"]))]
+            if row.get("sale_id"):
+                parts.append("Venta " + row["sale_id"][:8])
+            lines.append(" · ".join(filter(None, parts)))
+    if Decimal(totals["returns"]) or Decimal(totals["voids"]):
+        lines.append(_line("Total corregido", Decimal(totals["returns"]) + Decimal(totals["voids"]),
+                           ("efectivo", Decimal(totals["cash_refunds"])), ("Mercado Pago", Decimal(totals["mp_refunds"])),
+                           ("reducción de fiado", Decimal(totals["debt_reductions"]))))
     return lines
