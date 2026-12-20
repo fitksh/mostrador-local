@@ -1,14 +1,15 @@
 """Formulario de corrección sobre las líneas y cobros originales."""
 
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
+from mostrador.window_placement import CenteredDialog
 from mostrador.amount_input import amount_entry
 from mostrador.cart import CartError, money
 from mostrador.sale_history import METHODS, quantity_label
 
 
-class CorrectionDialog(simpledialog.Dialog):
+class CorrectionDialog(CenteredDialog):
     def __init__(self, parent, options, shift, kind):
         self.options, self.shift, self.kind = options, shift, kind
         self.quantities = {}

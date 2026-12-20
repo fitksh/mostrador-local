@@ -8,6 +8,7 @@ from threading import Thread
 from time import monotonic
 from tkinter import messagebox, ttk
 
+from mostrador.window_placement import center_window
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.cart import CartError
 from mostrador.cash import CashStore
@@ -285,6 +286,7 @@ class ArcaPanel(ttk.Frame):
             self.dialog.lift()
             return
         self.dialog = dialog = tk.Toplevel(self)
+        dialog.withdraw()
         dialog.title("Sesión de Mostral en ARCA DyS")
         dialog.transient(self.winfo_toplevel())
         frame = ttk.Frame(dialog, padding=16)
@@ -302,6 +304,8 @@ class ArcaPanel(ttk.Frame):
             button.grid(row=index // 2, column=index % 2, sticky="ew", padx=3, pady=3)
             self.buttons.append(button)
         self.render()
+        center_window(dialog)
+        dialog.deiconify()
 
     def open_fiados(self):
         if self.fiados is None:

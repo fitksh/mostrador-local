@@ -3,8 +3,9 @@
 import sqlite3
 import tkinter as tk
 from datetime import datetime, timezone
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
+from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.amount_input import amount_entry
 from mostrador.arca import ArcaProblem
 from mostrador.cart import CartError, money
@@ -21,7 +22,7 @@ def account_caption(account):
                       if value)
 
 
-class CollectionDialog(simpledialog.Dialog):
+class CollectionDialog(CenteredDialog):
     def __init__(self, parent, account):
         self.account = account
         super().__init__(parent, "Cobrar deuda · Mostral")
@@ -159,6 +160,7 @@ class FiadosWindow(tk.Toplevel):
         self.reset_account()
 
     def show(self):
+        center_window(self)
         self.deiconify()
         self.lift()
         self.render()

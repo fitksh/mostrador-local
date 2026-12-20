@@ -8,6 +8,7 @@ from time import monotonic
 from tkinter import ttk
 
 from mostrador import theme
+from mostrador.window_placement import center_window
 from mostrador.arca import POS_PREFIX
 
 
@@ -261,12 +262,10 @@ class ExpirySummary:
             self.window.focus_set()
             return
         self.window = win = tk.Toplevel(self.root, bg=theme.SURFACE)
+        win.withdraw()
         win.title("Productos por vencer")
         win.transient(self.root)
         win.minsize(480, 320)
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - 620) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - 520) // 2
-        win.geometry(f"620x520+{x}+{y}")
         win.protocol("WM_DELETE_WINDOW", self.close)
         for key in ("Escape", "Return", "KP_Enter"):
             win.bind(f"<{key}>", self.close)
@@ -286,6 +285,8 @@ class ExpirySummary:
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(slot, width=e.width))
         self.body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-3 if e.delta > 0 else 3, "units"))
+        center_window(win, size=(620, 520))
+        win.deiconify()
         win.focus_set()
 
     @staticmethod

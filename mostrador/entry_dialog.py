@@ -1,12 +1,13 @@
 """Small validated form used by the ARCA controls."""
 
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
+from mostrador.window_placement import CenteredDialog
 from mostrador.amount_input import amount_entry
 from mostrador.credentials import CredentialError
 
 
-class EntryDialog(simpledialog.Dialog):
+class EntryDialog(CenteredDialog):
     def __init__(self, parent, title, fields, parse, note=None):
         self.note = note
         self.fields = fields

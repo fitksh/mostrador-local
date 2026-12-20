@@ -53,26 +53,32 @@ def amount_entry(entry, variable: tk.StringVar | None = None) -> tk.StringVar:
     if variable is None:
         variable = tk.StringVar(entry, entry.get())
         entry.configure(textvariable=variable)
-    busy = False
+    pending = None
 
     def reformat(*_):
-        nonlocal busy
-        if busy:
-            return
-        text = variable.get()
-        try:
-            cursor = entry.index("insert")
-        except tk.TclError:
-            cursor = len(text)
-        formatted, position = format_amount(text, cursor)
-        if formatted != text:
-            busy = True
-            try:
-                variable.set(formatted)
-            finally:
-                busy = False
-            entry.icursor(position)
+        nonlocal pending
+        if pending is None:
+            # Tk mueve el cursor después del trace de escritura.
+            pending = entry.after_idle(apply)
 
-    variable.trace_add("write", reformat)
+    def apply():
+        nonlocal pending
+        try:
+            text = variable.get()
+            formatted, position = format_amount(text, entry.index("insert"))
+            if formatted != text:
+                variable.set(formatted)
+                entry.icursor(position)
+        finally:
+            pending = None
+
+    def cleanup(event):
+        if event.widget is entry:
+            variable.trace_remove("write", trace)
+            if pending is not None:
+                entry.after_cancel(pending)
+
+    trace = variable.trace_add("write", reformat)
+    entry.bind("<Destroy>", cleanup, add="+")
     reformat()
     return variable

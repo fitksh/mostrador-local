@@ -7,6 +7,7 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 from tkinter import ttk
 
+from mostrador.window_placement import center_window
 from mostrador.branding import APP_NAME
 from mostrador.updates import CACHE_AGE, INSTALL_MODE, UpdateChannel, UpdateError
 
@@ -92,6 +93,7 @@ class UpdatePanel(ttk.Frame):
             return
         release = self.release
         self.details = dialog = tk.Toplevel(self)
+        dialog.withdraw()
         dialog.title(f"Actualización de {APP_NAME}")
         dialog.transient(self.winfo_toplevel())
         frame = ttk.Frame(dialog, padding=16)
@@ -103,6 +105,8 @@ class UpdatePanel(ttk.Frame):
         buttons.pack(fill="x", pady=(14, 0))
         ttk.Button(buttons, text="Descargar", command=self.download).pack(side="right")
         ttk.Button(buttons, text="Más tarde", command=self.defer).pack(side="right", padx=(0, 8))
+        center_window(dialog)
+        dialog.deiconify()
 
     def defer(self):
         self.details.destroy()

@@ -1,15 +1,14 @@
 """Vista ampliada de la foto del producto."""
 
-import ctypes
 import io
 import tkinter as tk
-from ctypes import wintypes
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 from tkinter import ttk
 
 from PIL import Image, ImageTk
 
+from mostrador.window_placement import center_window, monitor_work_area
 from mostrador.large_photo import load_photo
 
 
@@ -29,29 +28,6 @@ def read_photo(blob: bytes | None) -> Image.Image | None:
             return source.convert("RGBA")
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
-
-
-def monitor_work_area(parent: tk.Tk) -> tuple[int, int, int, int]:
-    if parent.tk.call("tk", "windowingsystem") == "win32":
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [
-                ("size", wintypes.DWORD),
-                ("monitor", wintypes.RECT),
-                ("work", wintypes.RECT),
-                ("flags", wintypes.DWORD),
-            ]
-
-        user32 = ctypes.WinDLL("user32")
-        user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
-        user32.MonitorFromWindow.restype = wintypes.HANDLE
-        user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
-        user32.GetMonitorInfoW.restype = wintypes.BOOL
-        monitor = user32.MonitorFromWindow(parent.winfo_id(), 2)  # Nearest monitor if off-screen.
-        info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
-        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            area = info.work
-            return area.left, area.top, area.right, area.bottom
-    return 0, 0, parent.winfo_screenwidth(), parent.winfo_screenheight()
 
 
 def photo_geometry(
@@ -87,11 +63,11 @@ class PhotoWindow(tk.Toplevel):
         *, protected_columns: tuple[int, int] | None = None,
     ):
         super().__init__(parent)
+        self.withdraw()
         self.title(product_name)
         self.transient(parent)
         width, height, x, y = photo_geometry(monitor_work_area(parent), protected_columns)
         self.minsize(min(MIN_PHOTO_WIDTH, width), min(MIN_PHOTO_HEIGHT, height))
-        self.geometry(f"{width}x{height}+{x}+{y}")
         self.source = image
         self.cancelled = Event()
         self.poll_id = None
@@ -124,6 +100,8 @@ class PhotoWindow(tk.Toplevel):
         self.canvas.bind("<Configure>", self.render)
         self.canvas.bind("<MouseWheel>", self.wheel_zoom)
         self.bind("<Escape>", lambda _event: self.destroy())
+        center_window(self, size=(width, height), preferred_x=x if protected_columns else None)
+        self.deiconify()
         self.zoom_in.focus_set()
 
     def request_photo(self, directory, product_id, thumbnail):

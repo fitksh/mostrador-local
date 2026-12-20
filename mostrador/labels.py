@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from mostrador.window_placement import center_window
 from mostrador.catalog import CatalogError, format_price
 from mostrador.label_art import DEFAULT_HEIGHT_MM, DEFAULT_WIDTH_MM, export_label_bundle, render_label, validate_roll
 from mostrador.windows_print import print_label_batch
@@ -27,12 +28,12 @@ def label_station_config(path: Path) -> bool:
 class LabelWindow(tk.Toplevel):
     def __init__(self, parent, catalog, *, print_connection, on_queue_changed=None):
         super().__init__(parent)
+        self.withdraw()
         self.title("Etiquetas de góndola")
         self.transient(parent)
         self.minsize(680, 430)
         width = min(970, self.winfo_screenwidth() - 32)
         height = min(560, max(430, self.winfo_screenheight() - 100))
-        self.geometry(f"{width}x{height}")
         self.catalog = catalog
         self.on_queue_changed = on_queue_changed
         self.print_connection = print_connection
@@ -146,6 +147,8 @@ class LabelWindow(tk.Toplevel):
         for value in (self.width_mm, self.height_mm):
             value.trace_add("write", self.preview)
         self.refresh()
+        center_window(self, size=(width, height))
+        self.deiconify()
         if self.batch:
             self.batch_table.focus_set()
         else:

@@ -5,10 +5,11 @@ import tkinter as tk
 from datetime import datetime, timezone
 from queue import Empty, SimpleQueue
 from threading import Thread
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from mostrador import sync
+from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.arca import ArcaError
 from mostrador.cart import CartError
 from mostrador.catalog import SALE_UNITS
@@ -22,7 +23,7 @@ from mostrador.intake import (
 MODES = {"Por unidad": "unit", "Por peso": "weight"}
 
 
-class ProductIntakeDialog(simpledialog.Dialog):
+class ProductIntakeDialog(CenteredDialog):
     def __init__(self, parent, categories, query):
         self.categories = [f"{key} · {label}" for key, label in categories.items()]
         self.query = query
@@ -72,6 +73,7 @@ class ProductIntakeDialog(simpledialog.Dialog):
 class IntakeWindow(tk.Toplevel):
     def __init__(self, counter):
         super().__init__(counter.root)
+        self.withdraw()
         self.counter = counter
         self.transient(counter.root)
         self.protocol("WM_DELETE_WINDOW", self.withdraw)
@@ -104,6 +106,7 @@ class IntakeWindow(tk.Toplevel):
         self.heading.set("Dulce y Salado · Alta interna" if self.kind == "create" else (
             f"ARCA · {self.product['name']} · {self.product['presentation'] or self.product['internal_code']}"
         ))
+        center_window(self)
         self.deiconify()
         self.lift()
         self.render()

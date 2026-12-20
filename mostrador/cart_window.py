@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 from PIL import Image, ImageTk
 
 from mostrador import theme
+from mostrador.window_placement import CenteredDialog
 from mostrador.amount_input import amount_entry
 from mostrador.cart import MAX_UNITS, CartError, money, product_line
 from mostrador.catalog import SALE_UNITS, Catalog, format_price
@@ -41,7 +42,7 @@ def confirm_cancel(parent, order):
     )
 
 
-class PausedOrdersDialog(simpledialog.Dialog):
+class PausedOrdersDialog(CenteredDialog):
     def __init__(self, parent, orders, *, has_current):
         self.orders = {order.id: order for order in orders}
         self.has_current = has_current
@@ -300,11 +301,17 @@ class SalePanel(tk.Frame):
 
         header = tk.Frame(ticket, background=theme.SURFACE)
         header.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
-        tk.Label(header, textvariable=self.order_label, background=theme.SURFACE, foreground=theme.NAVY,
-                 font=(theme.FAMILY, 14, "bold")).pack(side="left")
         self.paused_button = ttk.Button(header, textvariable=self.paused_count, command=self.show_paused,
-                                        style="Ghost.TButton")
-        self.paused_button.pack(side="right")
+                                        style="Ghost.TButton", width=0, padding=(4, 4))
+        self.paused_button.grid(row=1, column=1, sticky="e")
+        header.columnconfigure(0, weight=1)
+
+        tk.Label(header, textvariable=self.order_label, background=theme.SURFACE, foreground=theme.NAVY,
+                 font=(theme.FAMILY, 14, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        self.paused_notice = tk.Label(ticket, text="No hay pedidos pausados todavía",
+                                      background=theme.NAVY, foreground="white",
+                                      font=(theme.FAMILY, 10, "bold"), padx=10, pady=7)
+        self.notice_timer = None
 
         lines = tk.Frame(ticket, background=theme.SURFACE)
         lines.grid(row=1, column=0, sticky="nsew")
@@ -327,7 +334,7 @@ class SalePanel(tk.Frame):
         self.quantity_button = ttk.Button(ticket, text="Cantidad…", command=self.edit_quantity)
         self.remove_button = ttk.Button(ticket, text="Quitar", command=self.remove_selected)
         self.undo_button = ttk.Button(header, text="↶ Deshacer", command=self.undo, style="Ghost.TButton")
-        self.undo_button.pack(side="right", padx=(0, 4))
+        self.undo_button.grid(row=1, column=0, sticky="w")
 
         self.expiry_status = tk.Label(ticket, text="Vencimiento sin datos", background=theme.SURFACE,
                                       foreground=theme.MUTED, font=(theme.FAMILY, 9))
@@ -1061,11 +1068,19 @@ class SalePanel(tk.Frame):
         else:
             self.order_changed(f"Pedido {order_number(order)} cancelado.")
 
+    def hide_paused_notice(self):
+        self.paused_notice.place_forget()
+        self.notice_timer = None
+
     def show_paused(self):
         try:
             orders = self.cart.store.paused()
             if not orders:
-                self.set_status("No hay pedidos pausados.")
+                if self.notice_timer is not None:
+                    self.after_cancel(self.notice_timer)
+                self.paused_notice.place(in_=self.paused_button, relx=1, rely=1, y=4, anchor="ne")
+                self.paused_notice.lift()
+                self.notice_timer = self.after(2500, self.hide_paused_notice)
                 return
             dialog = PausedOrdersDialog(self, orders, has_current=bool(self.cart.lines))
             if dialog.result is None:

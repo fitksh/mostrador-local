@@ -1,9 +1,38 @@
+import tkinter as tk
+from tkinter import ttk
 import unittest
 from decimal import Decimal
 
-from mostrador.amount_input import format_amount, group_thousands
+from mostrador.amount_input import amount_entry, format_amount, group_thousands
 from mostrador.cart import CartError, plain_amount
 from mostrador.checkout import read_amount
+
+
+class AmountEntryTest(unittest.TestCase):
+    def test_cursor_after_typing_editing_and_deleting(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(root.destroy)
+        entry = ttk.Entry(root)
+        entry.pack()
+        amount_entry(entry)
+        root.update()
+        for digit in "1234567":
+            entry.insert("insert", digit)
+            root.update()
+        self.assertEqual((entry.get(), entry.index("insert")), ("1.234.567", 9))
+        entry.icursor(3)
+        entry.delete("insert")
+        root.update()
+        self.assertEqual((entry.get(), entry.index("insert")), ("124.567", 2))
+        entry.insert("insert", "9")
+        root.update()
+        self.assertEqual((entry.get(), entry.index("insert")), ("1.294.567", 4))
+        entry.delete(0, "end")
+        root.update()
+        self.assertEqual((entry.get(), entry.index("insert")), ("", 0))
 
 
 class GroupThousandsTest(unittest.TestCase):

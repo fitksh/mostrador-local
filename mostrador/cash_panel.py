@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from tkinter import ttk
 
+from mostrador.window_placement import center_window
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError, money
 from mostrador.cash import CashClient, ready_stations, shift_summary
@@ -37,6 +38,7 @@ def _movement(value, reason):
 class CashWindow(tk.Toplevel):
     def __init__(self, panel):
         super().__init__(panel)
+        self.withdraw()
         self.panel = panel
         self.title("Caja de Mostral")
         self.transient(panel.winfo_toplevel())
@@ -93,6 +95,7 @@ class CashWindow(tk.Toplevel):
         return None
 
     def show(self):
+        center_window(self)
         self.deiconify()
         self.lift()
         self.refresh()

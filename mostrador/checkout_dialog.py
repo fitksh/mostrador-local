@@ -2,10 +2,11 @@
 
 import sqlite3
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 from mostrador import theme
-from mostrador.amount_input import amount_entry
+from mostrador.window_placement import CenteredDialog, center_window
+from mostrador.amount_input import amount_entry, format_amount
 from mostrador.cart import CartError, money
 from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos
 from mostrador.credit_checkout import SELL_ON_ACCOUNT
@@ -13,7 +14,7 @@ from mostrador.fiados import READ_CREDIT
 from mostrador.fiados_panel import FiadosWindow, account_caption
 
 
-class CheckoutDialog(simpledialog.Dialog):
+class CheckoutDialog(CenteredDialog):
     def __init__(self, parent, order, store, context, catalog_revision, arca, *, pending=None):
         self.order = order
         self.store = store
@@ -28,6 +29,18 @@ class CheckoutDialog(simpledialog.Dialog):
         super().__init__(parent, title="Cobrar · Mostral")
 
     def body(self, parent):
+        self.viewport = parent
+        self.canvas = tk.Canvas(parent, highlightthickness=0, width=1, height=1)
+        self.scrollbar = ttk.Scrollbar(parent, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.pack(fill="both", expand=True)
+        self.content = parent = ttk.Frame(self.canvas)
+        self.slot = self.canvas.create_window(0, 0, anchor="nw", window=parent)
+        parent.bind("<Configure>", self.sync_scroll)
+        self.canvas.bind("<Configure>", self.sync_scroll)
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind(sequence, self.scroll_body)
+
         self.received = tk.StringVar(self)
         self.electronic_amount = tk.StringVar(self)
         self.reference = tk.StringVar(self)
@@ -46,11 +59,14 @@ class CheckoutDialog(simpledialog.Dialog):
         ttk.Label(header, text=money(self.order.total), font=(theme.FAMILY, 30, "bold"),
                   foreground=theme.NAVY).pack(anchor="w")
 
-        cash = ttk.LabelFrame(parent, text="Efectivo", padding=10)
+        ttk.Label(header, wraplength=580, text=(
+            "Para efectivo, completá lo que entrega el cliente y Guardar venta. Podés combinar formas de pago."
+        )).pack(anchor="w")
+        cash = ttk.LabelFrame(parent, text="Paga en efectivo", padding=10)
         cash.pack(fill="x", pady=(10, 6))
         row = ttk.Frame(cash)
         row.pack(fill="x")
-        ttk.Label(row, text="Recibido $", font=(theme.FAMILY, 12)).pack(side="left", padx=(0, 6))
+        ttk.Label(row, text="El cliente entrega $", font=(theme.FAMILY, 12)).pack(side="left", padx=(0, 6))
         self.cash_entry = ttk.Entry(row, textvariable=self.received, width=14, font=(theme.FAMILY, 16, "bold"))
         self.cash_entry.pack(side="left")
         amount_entry(self.cash_entry, self.received)
@@ -62,15 +78,16 @@ class CheckoutDialog(simpledialog.Dialog):
         ttk.Label(parent, textvariable=self.summary, justify="left", font=(theme.FAMILY, 12, "bold")).pack(
             anchor="w", pady=(0, 10))
 
-        credit = ttk.LabelFrame(parent, text="Fiado", padding=8)
-        credit.pack(fill="x", pady=(0, 6))
+        self.change_label = ttk.Label(parent, font=(theme.FAMILY, 18, "bold"), foreground=theme.GREEN)
+        self.change_label.pack(anchor="w")
+        self.credit_section = credit = self.section("Anotar en la cuenta (fiado)")
         controls = ttk.Frame(credit)
         controls.pack(fill="x")
         self.choose_customer = ttk.Button(controls, text="Elegir cuenta…", command=self.choose_account)
         self.choose_customer.pack(side="left")
         self.clear_customer = ttk.Button(controls, text="Quitar", command=lambda: self.set_account(None))
         self.clear_customer.pack(side="left", padx=4)
-        ttk.Label(controls, text="Importe $").pack(side="left", padx=(8, 4))
+        ttk.Label(controls, text="Monto a cuenta $").pack(side="left", padx=(8, 4))
         self.credit_entry = ttk.Entry(controls, textvariable=self.credit_amount, width=14)
         self.credit_entry.pack(side="left")
         amount_entry(self.credit_entry, self.credit_amount)
@@ -78,8 +95,8 @@ class CheckoutDialog(simpledialog.Dialog):
         self.recheck.pack(side="right", padx=(6, 0))
         ttk.Label(credit, textvariable=self.credit_identity, wraplength=430, justify="left").pack(anchor="w")
 
-        electronic = ttk.LabelFrame(parent, text="Pagos electrónicos", padding=8)
-        electronic.pack(fill="x")
+        self.electronic_section = electronic = self.section(
+            "Paga con transferencia, débito, crédito o Mercado Pago")
         electronic.columnconfigure(0, weight=1)
         self.payments = ttk.Treeview(electronic, columns=("method", "amount", "state"), show="headings", height=4)
         for key, label, width, anchor in (("method", "Medio", 120, "w"), ("amount", "Importe", 150, "e"),
@@ -94,15 +111,22 @@ class CheckoutDialog(simpledialog.Dialog):
         self.new_payment = ttk.Frame(electronic)
         self.new_payment.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.method = ttk.Combobox(self.new_payment, values=list(ELECTRONIC_METHODS.values()), state="readonly", width=16)
-        self.method.current(0)
+        self.method.set("Elegí el medio")
+        # Evitá cambiar el medio al desplazar el cuerpo sobre el combo.
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.method.bind(sequence, lambda event: self.scroll_body(event) or "break")
+        self.method.bind("<<ComboboxSelected>>", self.render_summary)
         self.method.pack(side="left")
-        ttk.Label(self.new_payment, text="Importe $").pack(side="left", padx=(8, 4))
+        ttk.Label(self.new_payment, text="Monto a cobrar $").pack(side="left", padx=(8, 4))
         electronic_entry = ttk.Entry(self.new_payment, textvariable=self.electronic_amount, width=13)
         electronic_entry.pack(side="left")
         amount_entry(electronic_entry, self.electronic_amount)
-        self.register_button = ttk.Button(self.new_payment, text="Registrar intento", command=self.register)
+        ttk.Button(self.new_payment, text="Monto exacto", command=self.exact_electronic).pack(side="left", padx=4)
+        self.register_button = ttk.Button(self.new_payment, text="Iniciar cobro", command=self.register)
         self.register_button.pack(side="left", padx=(6, 0))
 
+        ttk.Label(electronic, text="Cuando veas el pago acreditado, cargá la referencia").grid(
+            row=2, column=0, sticky="w", pady=(4, 0))
         self.pending_payment = ttk.Frame(electronic)
         self.pending_payment.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(self.pending_payment, textvariable=self.pending_text, wraplength=442).grid(
@@ -120,16 +144,82 @@ class CheckoutDialog(simpledialog.Dialog):
 
     def buttonbox(self):
         buttons = ttk.Frame(self, padding=(5, 0, 5, 5))
-        buttons.pack(fill="x")
+        # Dialog ya empaquetó el contenedor de body. Reservar primero la barra.
+        self.viewport.pack_forget()
+        buttons.pack(side="bottom", fill="x")
+        self.viewport.pack(fill="both", expand=True, padx=5, pady=5)
         ttk.Button(buttons, text="Volver al pedido · Esc", command=self.cancel).pack(side="left")
         self.confirm_button = ttk.Button(buttons, text="Guardar venta", command=self.save,
                                          style="Big.Success.TButton")
         self.confirm_button.pack(side="right")
         self.bind("<Escape>", self.cancel)
         self.bind("<Return>", self.confirm_with_enter)
+        self.bind("<KP_Enter>", self.confirm_with_enter)
         self.received.trace_add("write", self.render_summary)
         self.credit_amount.trace_add("write", self.render_summary)
+        # Medir con ambas secciones abiertas antes de ocultar las que están vacías.
+        self.update_idletasks()
+        self.canvas.configure(width=self.content.winfo_reqwidth() + self.scrollbar.winfo_reqwidth())
         self.render_payments()
+        if not (self.account or self.credit_pending):
+            self.toggle_section(self.credit_section, initial=True)
+        if not self.attempts:
+            self.toggle_section(self.electronic_section, initial=True)
+        self.update_idletasks()
+        self.canvas.configure(height=self.content.winfo_reqheight())
+
+    def section(self, title):
+        container = ttk.Frame(self.content)
+        container.pack(fill="x", pady=3)
+        frame = ttk.Frame(container, padding=8)
+        frame.header = ttk.Button(container, text="▾ " + title, command=lambda: self.toggle_section(frame))
+        frame.header.pack(fill="x")
+        frame.pack(fill="x")
+        return frame
+
+    def toggle_section(self, frame, initial=False):
+        if frame.winfo_manager():
+            frame.pack_forget()
+            arrow = "▸"
+        else:
+            frame.pack(fill="x")
+            arrow = "▾"
+        frame.header.configure(text=arrow + frame.header.cget("text")[1:])
+        if not initial:
+            self.update_idletasks()
+            self.canvas.configure(height=self.content.winfo_reqheight())
+            center_window(self, self.parent)
+
+    def sync_scroll(self, _event):
+        height = self.content.winfo_reqheight()
+        width = self.canvas.winfo_width()
+        self.canvas.itemconfigure(self.slot, width=width)
+        self.canvas.configure(scrollregion=(0, 0, width, height))
+        if height > self.canvas.winfo_height():
+            if not self.scrollbar.winfo_manager():
+                self.scrollbar.pack(side="right", fill="y", before=self.canvas)
+        else:
+            self.scrollbar.pack_forget()
+            self.canvas.yview_moveto(0)
+
+    def scroll_body(self, event):
+        x, y = self.viewport.winfo_pointerxy()
+        x -= self.viewport.winfo_rootx()
+        y -= self.viewport.winfo_rooty()
+        if (0 <= x < self.viewport.winfo_width() and 0 <= y < self.viewport.winfo_height()
+                and self.scrollbar.winfo_manager()):
+            self.canvas.yview_scroll(-1 if event.num == 4 or event.delta > 0 else 1, "units")
+            return "break"
+
+    def exact_electronic(self):
+        try:
+            balance = self.order.total - confirmed_electronic(self.attempts) - self.fiado_amount()
+            due, _ = cash_summary(balance, self.cash_received())
+        except CartError as error:
+            self.show_error(error)
+            return
+        value = str(int(due)) if due == int(due) else f"{due:.2f}".replace(".", ",")
+        self.electronic_amount.set(format_amount(value)[0])
 
     def quick_amounts(self):
         """Exacto y los billetes siguientes que alcanzan el total, para cobrar con un clic."""
@@ -146,7 +236,9 @@ class CheckoutDialog(simpledialog.Dialog):
         return options
 
     def confirm_with_enter(self, _event=None):
-        if "disabled" not in self.confirm_button.state() and self.focus_get() in (self.cash_entry, self):
+        if isinstance(self.focus_get(), (tk.Button, ttk.Button)):
+            return
+        if "disabled" not in self.confirm_button.state():
             self.save()
         return "break"
 
@@ -170,6 +262,7 @@ class CheckoutDialog(simpledialog.Dialog):
         return read_amount(value) if value.strip() else ZERO
 
     def render_summary(self, *_):
+        self.change_label.configure(text="")
         credited = confirmed_electronic(self.attempts)
         balance = self.order.total - credited
         if self.credit_pending:
@@ -181,7 +274,7 @@ class CheckoutDialog(simpledialog.Dialog):
                                 (self.clear_customer, self.account and not self.verifying and not self.credit_pending),
                                 (self.cash_entry, not self.verifying and not self.credit_pending)):
             button.state(["!disabled"] if enabled else ["disabled"])
-        self.register_button.state(["!disabled"] if online and balance > ZERO else ["disabled"])
+        self.register_button.state(["!disabled"] if online and balance > ZERO and self.method.current() >= 0 else ["disabled"])
         for button in (self.credit_button, self.discard_button):
             button.state(["!disabled"] if online else ["disabled"])
         self.recheck.state(["disabled"] if self.verifying else ["!disabled"])
@@ -201,12 +294,13 @@ class CheckoutDialog(simpledialog.Dialog):
             due, change = cash_summary(balance, self.cash_received())
         except CartError as error:
             self.error.set(str(error))
-            summary += f"\nSaldo {money(balance)}    Vuelto —"
+            summary += f"\nFalta cobrar {money(balance)}"
             can_save = False
         else:
             self.error.set("")
-            change_text = "—" if self.pending else money(change)
-            summary += f"\nSaldo {money(due)}    Vuelto {change_text}"
+            summary += f"\nFalta cobrar {money(due)}"
+            if change > ZERO and not self.pending:
+                self.change_label.configure(text=f"Vuelto {money(change)}")
             can_save = (self.order.total > ZERO and self.pending is None and due == ZERO and not self.verifying
                         and (credit_enabled if self.account else online or not self.attempts))
         self.summary.set(summary)
@@ -355,9 +449,15 @@ class CheckoutDialog(simpledialog.Dialog):
         return True
 
     def register(self):
+        if self.method.current() < 0:
+            self.error.set("Elegí el medio de pago.")
+            return
         self.with_electronic_verification(self.register_verified)
 
     def register_verified(self):
+        if self.method.current() < 0:
+            self.error.set("Elegí el medio de pago.")
+            return
         method = tuple(ELECTRONIC_METHODS)[self.method.current()]
         if self.change_payments(lambda context: self.store.start_attempt(
             self.order, context, method, read_amount(self.electronic_amount.get()),

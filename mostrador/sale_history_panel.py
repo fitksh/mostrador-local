@@ -6,9 +6,10 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime, timezone
 from decimal import Decimal
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.arca import ArcaError, ArcaProblem, _timestamp
 from mostrador.cart import CartError, money
 from mostrador.correction_dialog import CorrectionDialog
@@ -29,7 +30,7 @@ def write_text(widget, value):
     widget.configure(state="disabled")
 
 
-class ShareDialog(simpledialog.Dialog):
+class ShareDialog(CenteredDialog):
     def __init__(self, parent, detail):
         self.detail = detail
         self.phone = tk.StringVar(parent)
@@ -75,6 +76,7 @@ class TicketDialog(tk.Toplevel):
 
     def __init__(self, parent, drafts, sale):
         super().__init__(parent)
+        self.withdraw()
         self.title("Ticket")
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
@@ -106,6 +108,8 @@ class TicketDialog(tk.Toplevel):
         ttk.Button(row, text="Cerrar", command=self.destroy).pack(side="left", padx=4)
         self.print_button.state(["!disabled" if self.printer else "disabled"])
         self.bind("<Escape>", lambda _: self.destroy())
+        center_window(self)
+        self.deiconify()
 
     def destroy(self):
         if self._poll is not None:
@@ -149,6 +153,7 @@ class TicketDialog(tk.Toplevel):
 class HistoryWindow(tk.Toplevel):
     def __init__(self, panel):
         super().__init__(panel)
+        self.withdraw()
         self.panel = panel
         self.title("Historial de ventas")
         self.transient(panel.winfo_toplevel())
@@ -233,6 +238,7 @@ class HistoryWindow(tk.Toplevel):
 
     def show(self):
         previous = self.scope
+        center_window(self)
         self.deiconify()
         self.lift()
         self.render()

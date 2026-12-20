@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from tkinter import filedialog, messagebox, ttk
 
+from mostrador.window_placement import center_window
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError, money
 from mostrador.sale_billing import ACTIONS, BILL_SALE, INVOICE_STATES, PAYMENT_STATES, BillingClient, BillingStore, sale_id
@@ -24,6 +25,7 @@ ACTIONS_TEXT = {
 class BillingWindow(tk.Toplevel):
     def __init__(self, panel):
         super().__init__(panel)
+        self.withdraw()
         self.panel = panel
         self.title("Pagos y facturas de ventas")
         self.transient(panel.winfo_toplevel())
@@ -84,6 +86,7 @@ class BillingWindow(tk.Toplevel):
         return None
 
     def show(self):
+        center_window(self)
         self.deiconify()
         self.lift()
         self.render()
