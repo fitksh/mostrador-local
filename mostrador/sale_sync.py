@@ -63,6 +63,8 @@ def _wire_sale(row):
         command["offline_authorization_id"] = snapshot["offline_authorization_id"]
     if "customer_id" in snapshot:
         command["customer_id"] = snapshot["customer_id"]
+        if snapshot.get("offline"):
+            command["offline"] = True
     return command
 
 

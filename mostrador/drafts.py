@@ -12,6 +12,7 @@ from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_tot
 from mostrador.cash import create_cash_schema
 from mostrador.catalog_reporting import create_catalog_report_schema
 from mostrador.checkout import create_checkout_schema
+from mostrador.credit_accounts import migrate_accounts
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.intake import create_intake_schema
 from mostrador.sale_billing import create_billing_schema
@@ -20,7 +21,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 10
+OPERATIONS_VERSION = 11
 
 
 class DraftError(CartError):
@@ -67,6 +68,8 @@ class DraftStore:
                 create_catalog_report_schema(db)
             if version < 10:
                 create_ticket_schema(db)
+            if version < 11:
+                migrate_accounts(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
