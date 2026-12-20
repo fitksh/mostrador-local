@@ -8,6 +8,7 @@ from threading import Thread
 from time import monotonic
 from tkinter import messagebox, ttk
 
+from mostrador.connection_ui import CONNECTED, reconnect_button
 from mostrador.window_placement import center_window
 from mostrador.arca import ARCA_CA_FILENAME, ArcaClient, ArcaError, ArcaProblem, Station, StationStore
 from mostrador.cart import CartError
@@ -295,12 +296,12 @@ class ArcaPanel(ttk.Frame):
         actions = ttk.Frame(frame)
         actions.pack(anchor="w", pady=(12, 0))
         controls = (
-            ("Revisar ARCA", self.check), ("Configurar puesto…", self.configure_station),
+            (None, self.check), ("Configurar puesto…", self.configure_station),
             ("Ingresar operador…", self.enter_operator), ("Cerrar sesión", self.logout),
         )
         self.buttons = []
         for index, (text, command) in enumerate(controls):
-            button = ttk.Button(actions, text=text, command=command)
+            button = reconnect_button(actions, command) if text is None else ttk.Button(actions, text=text, command=command)
             button.grid(row=index // 2, column=index % 2, sticky="ew", padx=3, pady=3)
             self.buttons.append(button)
         self.render()
@@ -438,7 +439,7 @@ class ArcaPanel(ttk.Frame):
             self.checked_at = datetime.now().astimezone()
         if problem is None:
             if update_connection:
-                self.connection = "Disponible por conexión privada."
+                self.connection = CONNECTED
             if accept is not None:
                 accept(outcome)
         elif update_connection and (reject is None or problem not in (
@@ -498,7 +499,8 @@ class ArcaPanel(ttk.Frame):
                 shift_status = " · Sin turno de caja disponible"
             else:
                 shift_status = f" · Turno en uso {shift.business_date:%d/%m}"
-        self.summary.set(f"ARCA DyS · {self.connection}{checked}{checking}\n{session_status}{shift_status}")
+        connection = self.connection if self.connection == CONNECTED else f"ArcaDyS · {self.connection}"
+        self.summary.set(f"{connection}{checked}{checking}\n{session_status}{shift_status}")
         station = self.client.station if self.client else None
         detail = f"Puesto: {station.label}\nServidor: {station.origin}\n" if station else ""
         if session:

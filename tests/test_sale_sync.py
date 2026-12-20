@@ -38,6 +38,66 @@ class SalesSyncTests(unittest.TestCase):
         with closing(drafts.connect()) as db:
             return db.execute("SELECT state, attempts, retry_at, command, problem FROM sale_outbox").fetchone()
 
+    def test_legacy_transfer_survives_v10_upgrade_and_resend(self):
+        drafts = DraftStore(self.path)
+        cart = DraftCart(drafts)
+        cart.add_open(1, "Panadería", "100", "Pan")
+        checkout = CheckoutStore(drafts)
+        checkout.start_attempt(cart.order, CONTEXT, "transfer", Decimal("100"))
+        attempt, = checkout.attempts(cart.order.id)
+        checkout.resolve_attempt(cart.order, CONTEXT, attempt.id, "cupón 123")
+        sale = checkout.confirm(cart.order, CONTEXT, Decimal("0"), "revision",
+                                displayed_attempts=checkout.attempts(cart.order.id))
+        outbox = SaleOutbox(drafts)
+        first = outbox.claim(self.session.info)
+        outbox.finish(first, problem="electronic_unverified", review=True)
+        with closing(drafts.connect()) as db, db:
+            db.execute("ALTER TABLE electronic_attempt DROP COLUMN declared_reference")
+            db.execute("PRAGMA user_version = 10")
+
+        upgraded = SaleOutbox(DraftStore(self.path))
+        self.assertTrue(upgraded.resend(self.session.info, sale.operation_id))
+        retry = upgraded.claim(self.session.info)
+        self.assertEqual(retry.attempts, 2)
+        self.assertEqual(retry.command, first.command)
+        self.assertEqual(retry.command["payments"], [
+            dict(method="transfer", status="confirmed", amount="100.00", confirmation_reference="cupón 123")])
+
+    def test_resend_declared_payment_checks_id_and_keeps_original_command(self):
+        drafts = DraftStore(self.path)
+        cart = DraftCart(drafts)
+        cart.add_open(1, "Panadería", "100", "Pan")
+        checkout = CheckoutStore(drafts)
+        for method, reference in [("transfer", ""), ("debit", "1234"), ("debit", "1234"), ("credit_card", "")]:
+            checkout.declare_payment(cart.order, CONTEXT, method, Decimal("25"), reference)
+        with self.assertRaises(CartError):
+            checkout.declare_payment(cart.order, CONTEXT, "mercado_pago", Decimal("1"))
+        checkout = CheckoutStore(DraftStore(self.path))
+        sale = checkout.confirm(cart.order, CONTEXT, Decimal("0"), "revision",
+                                displayed_attempts=checkout.attempts(cart.order.id))
+        outbox = SaleOutbox(drafts, clock=lambda: self.now)
+        transport = Mock()
+        transport.request.side_effect = ArcaError(ArcaProblem.RESPONSE, status=422, code="electronic_unverified")
+        sync_next(outbox, transport, self.session)
+        original = transport.request.call_args.kwargs["body"]
+        self.assertEqual([p["confirmation_reference"] for p in original["payments"]], ["", "1234", "1234", ""])
+        self.assertTrue(all(p["status"] == "declared" for p in original["payments"]))
+        self.assertEqual(self.row(drafts)[0], "review")
+        other = SimpleNamespace(station_id=CONTEXT.station_id, operator_id=uuid4(), permissions={"sell"})
+        self.assertFalse(outbox.resend(other, sale.operation_id))
+        self.assertTrue(outbox.resend(self.session.info, sale.operation_id))
+        self.assertFalse(outbox.resend(self.session.info, sale.operation_id))
+        self.assertEqual(self.row(drafts)[0], "pending")
+        transport.request.side_effect = [
+            ArcaError(ArcaProblem.ROUTE, status=404, code="not_found"),
+            dict(operation_id=sale.operation_id, operation_type="sale", resource_id=sale.operation_id,
+                 received_at="2026-12-07T10:01:00Z"),
+        ]
+        sync_next(outbox, transport, self.session)
+        self.assertEqual([c.args[0] for c in transport.request.call_args_list], ["POST", "GET", "POST"])
+        self.assertEqual(transport.request.call_args.kwargs["body"], original)
+        self.assertEqual(self.row(drafts)[:2], ("confirmed", 2))
+
     def test_v2_sale_survives_migration_and_a_crash_before_first_post(self):
         drafts = DraftStore.__new__(DraftStore)
         drafts.path = self.path

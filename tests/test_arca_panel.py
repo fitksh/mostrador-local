@@ -33,6 +33,20 @@ class OpenShiftTests(unittest.TestCase):
         store.read.return_value = None
         self.panel = ArcaPanel(root, Path("."), store=store)
 
+    def test_fiados_reconnect_status(self):
+        from mostrador import theme
+        from mostrador.fiados_panel import FiadosWindow
+
+        window = FiadosWindow(self.panel, choose=Mock())
+        self.panel.connection = "ArcaDyS conectado ✓"
+        window.finish_reconnect()
+        self.assertEqual(window.recheck.cget("text"), "Reconectar con ArcaDyS")
+        self.assertEqual(window.connection_status.cget("text"), self.panel.connection)
+        self.assertEqual(str(window.connection_status.cget("foreground")), theme.GREEN)
+        self.panel.connection = "Sin conexión"
+        window.finish_reconnect()
+        self.assertEqual(str(window.connection_status.cget("foreground")), theme.RED)
+
     def test_session_uses_the_open_shift_without_a_manual_step(self):
         shift = _shift()
         self.panel.accept_session(_session(shift))

@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from mostrador import theme
+from mostrador.connection_ui import reconnect_button, show_connection
 from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.amount_input import amount_entry, format_amount
 from mostrador.cart import CartError, money
@@ -91,8 +92,10 @@ class CheckoutDialog(CenteredDialog):
         self.credit_entry = ttk.Entry(controls, textvariable=self.credit_amount, width=14)
         self.credit_entry.pack(side="left")
         amount_entry(self.credit_entry, self.credit_amount)
-        self.recheck = ttk.Button(controls, text="Revisar ARCA", command=self.recheck_connection)
+        self.recheck = reconnect_button(controls, self.recheck_connection)
         self.recheck.pack(side="right", padx=(6, 0))
+        self.connection_status = ttk.Label(credit, wraplength=530)
+        self.connection_status.pack(anchor="w")
         ttk.Label(credit, textvariable=self.credit_identity, wraplength=430, justify="left").pack(anchor="w")
 
         self.electronic_section = electronic = self.section(
@@ -115,7 +118,7 @@ class CheckoutDialog(CenteredDialog):
         # Evitá cambiar el medio al desplazar el cuerpo sobre el combo.
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.method.bind(sequence, lambda event: self.scroll_body(event) or "break")
-        self.method.bind("<<ComboboxSelected>>", self.render_summary)
+        self.method.bind("<<ComboboxSelected>>", self.select_method)
         self.method.pack(side="left")
         ttk.Label(self.new_payment, text="Monto a cobrar $").pack(side="left", padx=(8, 4))
         electronic_entry = ttk.Entry(self.new_payment, textvariable=self.electronic_amount, width=13)
@@ -125,8 +128,13 @@ class CheckoutDialog(CenteredDialog):
         self.register_button = ttk.Button(self.new_payment, text="Iniciar cobro", command=self.register)
         self.register_button.pack(side="left", padx=(6, 0))
 
-        ttk.Label(electronic, text="Cuando veas el pago acreditado, cargá la referencia").grid(
-            row=2, column=0, sticky="w", pady=(4, 0))
+        self.optional = ttk.Frame(electronic)
+        self.optional.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(self.optional, wraplength=510,
+                  text="Referencia (opcional): últimos 4 de la tarjeta, cupón o quien transfiere").pack(anchor="w")
+        ttk.Entry(self.optional, textvariable=self.reference, width=35).pack(anchor="w")
+        self.mp_help = ttk.Label(electronic, text="Cuando veas el pago acreditado, cargá el número de operación")
+        self.mp_help.grid(row=2, column=0, sticky="w", pady=(4, 0))
         self.pending_payment = ttk.Frame(electronic)
         self.pending_payment.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(self.pending_payment, textvariable=self.pending_text, wraplength=442).grid(
@@ -242,19 +250,34 @@ class CheckoutDialog(CenteredDialog):
             self.save()
         return "break"
 
+    def select_method(self, _event=None):
+        self.reference.set("")
+        self.render_payments()
+
     def render_payments(self):
         self.payments.delete(*self.payments.get_children())
         self.pending = next((item for item in self.attempts if item.reference is None), None)
         for item in self.attempts:
-            state = "Confirmado en el puesto" if item.reference else "Pendiente"
+            state = "Pendiente" if item.reference is None else (
+                "Confirmado en el puesto" if item.method == "mercado_pago" else "Cobrado")
             self.payments.insert("", "end", values=(ELECTRONIC_METHODS[item.method], money(item.amount), state))
+        index = self.method.current()
+        mp = index >= 0 and tuple(ELECTRONIC_METHODS)[index] == "mercado_pago"
+        self.register_button.configure(text="Iniciar cobro" if mp else "Agregar pago")
+        self.optional.grid_remove()
+        self.mp_help.grid_remove()
         if self.pending:
             self.new_payment.grid_remove()
             self.pending_payment.grid()
-            self.pending_text.set("Verificá la acreditación en el medio de pago y copiá la referencia de la operación.")
+            self.pending_text.set(self.mp_help.cget("text") if self.pending.method == "mercado_pago"
+                                  else "Resolvé el intento anterior o descartalo si no se cobró.")
         else:
             self.pending_payment.grid_remove()
             self.new_payment.grid()
+            if mp:
+                self.mp_help.grid()
+            elif index >= 0:
+                self.optional.grid()
         self.render_summary()
 
     def cash_received(self):
@@ -274,6 +297,7 @@ class CheckoutDialog(CenteredDialog):
                                 (self.clear_customer, self.account and not self.verifying and not self.credit_pending),
                                 (self.cash_entry, not self.verifying and not self.credit_pending)):
             button.state(["!disabled"] if enabled else ["disabled"])
+        self.method.state(["disabled"] if self.verifying else ["!disabled", "readonly"])
         self.register_button.state(["!disabled"] if online and balance > ZERO and self.method.current() >= 0 else ["disabled"])
         for button in (self.credit_button, self.discard_button):
             button.state(["!disabled"] if online else ["disabled"])
@@ -358,6 +382,7 @@ class CheckoutDialog(CenteredDialog):
     def recheck_connection(self):
         if self.arca.job is not None:
             return
+        show_connection(self.connection_status, "Conectando…")
         self.arca.check()
         self.after(100, self.show_recheck)
 
@@ -366,7 +391,7 @@ class CheckoutDialog(CenteredDialog):
             self.after(100, self.show_recheck)
         else:
             self.render_summary()
-            self.error.set(self.arca.connection)
+            show_connection(self.connection_status, self.arca.connection)
 
     def save_credit(self):
         if self.verifying:
@@ -452,7 +477,13 @@ class CheckoutDialog(CenteredDialog):
         if self.method.current() < 0:
             self.error.set("Elegí el medio de pago.")
             return
-        self.with_electronic_verification(self.register_verified)
+        method = tuple(ELECTRONIC_METHODS)[self.method.current()]
+        if method == "mercado_pago":
+            self.with_electronic_verification(self.register_verified)
+        else:
+            self.change_payments(lambda context: self.store.declare_payment(
+                self.order, context, method, read_amount(self.electronic_amount.get()), self.reference.get(),
+            ))
 
     def register_verified(self):
         if self.method.current() < 0:
@@ -485,7 +516,7 @@ class CheckoutDialog(CenteredDialog):
     def save(self):
         if self.account or self.credit_pending:
             self.save_credit()
-        elif self.attempts:
+        elif any(item.method == "mercado_pago" for item in self.attempts):
             self.with_electronic_verification(self.save_verified)
         else:
             self.save_verified()

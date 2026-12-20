@@ -20,7 +20,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 10
+OPERATIONS_VERSION = 11
 
 
 class DraftError(CartError):
@@ -67,6 +67,10 @@ class DraftStore:
                 create_catalog_report_schema(db)
             if version < 10:
                 create_ticket_schema(db)
+            if version < 11:
+                # NULL distingue un intento anterior de una declaración sin referencia ("").
+                if "declared_reference" not in {row[1] for row in db.execute("PRAGMA table_info(electronic_attempt)")}:
+                    db.execute("ALTER TABLE electronic_attempt ADD COLUMN declared_reference TEXT")
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod

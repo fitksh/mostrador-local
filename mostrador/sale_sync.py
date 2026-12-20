@@ -133,6 +133,19 @@ class SaleOutbox:
                 WHERE operation_id = ? AND attempts = ? AND state = 'pending'
             """, (state, problem, received_at, delivery.operation_id, delivery.attempts))
 
+    def resend(self, info, operation_id):
+        # Conservar intentos y comando para consultar primero el ID original.
+        if "sell" not in info.permissions:
+            return False
+        with closing(self.drafts.connect()) as db, db:
+            return db.execute("""
+                UPDATE sale_outbox SET state = 'pending', problem = NULL, retry_at = 0
+                WHERE operation_id = ? AND state = 'review' AND problem = 'electronic_unverified'
+                  AND operation_id IN (SELECT operation_id FROM local_sale WHERE station_id = ? AND operator_id = ?)
+                  AND EXISTS (SELECT 1 FROM json_each(command, '$.payments')
+                              WHERE json_extract(value, '$.method') IN ('transfer', 'debit', 'credit_card'))
+            """, (operation_id, str(info.station_id), str(info.operator_id))).rowcount == 1
+
     def stations(self):
         with closing(self.drafts.connect()) as db:
             return [StationSales(*row) for row in db.execute("""

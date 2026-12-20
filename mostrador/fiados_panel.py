@@ -8,6 +8,7 @@ from tkinter import messagebox, ttk
 from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.amount_input import amount_entry
 from mostrador.arca import ArcaProblem
+from mostrador.connection_ui import reconnect_button, show_connection
 from mostrador.cart import CartError, money
 from mostrador.checkout import ELECTRONIC_METHODS, ZERO, read_amount, whole_pesos
 from mostrador.credit_checkout import COLLECT_CREDIT, collection_payments
@@ -40,7 +41,7 @@ class CollectionDialog(CenteredDialog):
         self.reference = ttk.Entry(parent, width=25)
         for row, (label, field) in enumerate((
             ("Importe del abono $", self.amount), ("Medio", self.method),
-            ("Parte electrónica $", self.part), ("Referencia acreditada", self.reference),
+            ("Parte electrónica $", self.part), ("Referencia (opcional salvo MP)", self.reference),
         ), 2):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8))
             field.grid(row=row, column=1, sticky="ew", pady=3)
@@ -104,8 +105,10 @@ class FiadosWindow(tk.Toplevel):
         header.pack(fill="x", pady=(0, 8))
         self.access = ttk.Label(header, wraplength=415)
         self.access.pack(side="left")
-        self.recheck = ttk.Button(header, text="Revisar ARCA", command=panel.check)
+        self.recheck = reconnect_button(header, self.reconnect)
         self.recheck.pack(side="right")
+        self.connection_status = ttk.Label(frame, wraplength=560)
+        self.connection_status.pack(anchor="w")
 
         search = ttk.Frame(frame)
         search.pack(fill="x")
@@ -159,6 +162,19 @@ class FiadosWindow(tk.Toplevel):
         self.notice.pack(anchor="w")
         self.reset_account()
 
+    def reconnect(self):
+        self.panel.check()
+        self.recheck.state(["disabled"])
+        show_connection(self.connection_status, "Conectando…")
+        self.after(100, self.finish_reconnect)
+
+    def finish_reconnect(self):
+        # El selector abierto desde Cobrar no es la ventana principal del panel.
+        if self.panel.job is None:
+            self.render()
+        else:
+            self.after(100, self.finish_reconnect)
+
     def show(self):
         center_window(self)
         self.deiconify()
@@ -183,6 +199,7 @@ class FiadosWindow(tk.Toplevel):
         return bool(self.panel.job is None and session and permission in session.info.permissions)
 
     def render(self):
+        show_connection(self.connection_status, self.panel.connection)
         current = self.panel.session
         token = current.token if current and current.info.expires_at > datetime.now(timezone.utc) else None
         if self.data_token != token:
@@ -199,13 +216,13 @@ class FiadosWindow(tk.Toplevel):
         online = self.panel.online_session
         if online is None:
             self.invalidate_history()
-            info = "Fiados sin verificar. Revisá ARCA o ingresá desde Sesión ARCA."
+            info = "Fiados sin verificar. Reconectá o ingresá desde Sesión ARCA."
         elif READ_CREDIT not in online.info.permissions:
             self.clear_people()
             self.reset_account()
             info = "El operador no tiene permiso para consultar Fiados."
         else:
-            info = f"Conectado a ARCA · {online.operator}"
+            info = f"Operador · {online.operator}"
         self.access.configure(text=info)
         read = self.can(READ_CREDIT)
         for control, enabled in (

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from tkinter import ttk
 
+from mostrador.connection_ui import CONNECTED
 from mostrador.window_placement import center_window
 from mostrador.arca import ArcaError, ArcaProblem
 from mostrador.cart import CartError, money
@@ -224,7 +225,7 @@ class CashWindow(tk.Toplevel):
             updated, report, text, problem = outcome
             if updated is not None:
                 panel.accept_session(updated)
-                panel.connection = "Disponible por conexión privada."
+                panel.connection = CONNECTED
             if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE, ArcaProblem.SERVICE):
                 panel.connection_lost(problem)
             if report:

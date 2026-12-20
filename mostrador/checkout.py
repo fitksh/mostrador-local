@@ -69,6 +69,7 @@ def create_checkout_schema(db):
             method TEXT NOT NULL,
             amount TEXT NOT NULL,
             confirmation_reference TEXT,
+            declared_reference TEXT,
             UNIQUE (method, confirmation_reference)
         )
     """)
@@ -94,6 +95,7 @@ class ElectronicAttempt:
     method: str
     amount: Decimal
     reference: str | None
+    declared: bool = False
 
 
 @dataclass(frozen=True)
@@ -145,11 +147,12 @@ class CheckoutStore:
     @staticmethod
     def _attempts(db, order_id: str) -> list[ElectronicAttempt]:
         rows = db.execute("""
-            SELECT id, station_id, shift_id, method, amount, confirmation_reference
+            SELECT id, station_id, shift_id, method, amount, COALESCE(declared_reference, confirmation_reference),
+                   declared_reference IS NOT NULL
             FROM electronic_attempt WHERE order_id = ? ORDER BY rowid
         """, (order_id,))
-        return [ElectronicAttempt(id_, station, shift, method, Decimal(amount), reference)
-                for id_, station, shift, method, amount, reference in rows]
+        return [ElectronicAttempt(id_, station, shift, method, Decimal(amount), reference, bool(declared))
+                for id_, station, shift, method, amount, reference, declared in rows]
 
     def attempts(self, order_id: str) -> list[ElectronicAttempt]:
         with closing(self.drafts.connect()) as db:
@@ -173,7 +176,18 @@ class CheckoutStore:
         if db.execute("SELECT 1 FROM credit_operation WHERE order_id = ?", (order_id,)).fetchone():
             raise CartError("La compra fiada espera confirmación. Consultá su resultado antes de volver a cobrar.")
 
+    def declare_payment(self, order, context, method, amount, reference=""):
+        if method not in ("transfer", "debit", "credit_card"):
+            raise CartError("Este medio requiere verificar la acreditación.")
+        reference = reference.strip()
+        if len(reference) > 160 or not reference.isprintable():
+            raise CartError("Usá una referencia de hasta 160 caracteres.")
+        self._add_payment(order, context, method, whole_pesos(amount, order.total), reference)
+
     def start_attempt(self, order: "DraftOrder", context: SaleContext, method: str, amount: Decimal):
+        self._add_payment(order, context, method, amount, None)
+
+    def _add_payment(self, order, context, method, amount, declared_reference):
         if context.offline:
             raise CartError("Verificá la conexión con ARCA para registrar pagos electrónicos.")
         with closing(self.drafts.connect()) as db, db:
@@ -194,9 +208,10 @@ class CheckoutStore:
             if len(attempts) + 1 + (amount < balance) > MAX_PAYMENTS:
                 raise CartError(f"El cobro admite hasta {MAX_PAYMENTS} pagos por venta.")
             db.execute("""
-                INSERT INTO electronic_attempt (id, order_id, station_id, shift_id, method, amount)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (uuid4().hex, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}"))
+                INSERT INTO electronic_attempt (id, order_id, station_id, shift_id, method, amount, declared_reference)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (uuid4().hex, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}",
+                  declared_reference))
 
     def resolve_attempt(self, order: "DraftOrder", context: SaleContext, attempt_id: str, reference: str | None):
         if context.offline:
@@ -272,7 +287,7 @@ class CheckoutStore:
             sequence, = db.execute("""
                 SELECT COALESCE(MAX(station_sale_seq), 0) + 1 FROM local_sale WHERE station_id = ? AND shift_id = ?
             """, (origin[0], origin[2])).fetchone()
-            payments = [dict(method=item.method, amount=f"{item.amount:.2f}", status="confirmed",
+            payments = [dict(method=item.method, amount=f"{item.amount:.2f}", status="declared" if item.declared else "confirmed",
                              confirmation_reference=item.reference) for item in attempts]
             if balance:
                 payments.append(dict(method="cash", amount=f"{balance:.2f}", tendered=f"{cash_received:.2f}",

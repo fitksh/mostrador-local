@@ -81,7 +81,8 @@ def collection_payments(amount, electronic):
         method, part, reference = electronic
         if (method not in ELECTRONIC_METHODS or not part.is_finite() or not ZERO < part <= amount
                 or part != part.quantize(Decimal("0.01"))
-                or not 1 <= len(reference) <= 160 or not reference.isprintable()):
+                or (method == "mercado_pago" and not reference.strip())
+                or len(reference) > 160 or not reference.isprintable()):
             raise CartError("Ingresá el importe electrónico y una referencia de acreditación válida.")
         payments.append(dict(method=method, amount=f"{part:.2f}", status="confirmed", confirmation_reference=reference))
         cash -= part

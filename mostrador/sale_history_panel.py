@@ -9,6 +9,7 @@ from decimal import Decimal
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from mostrador.connection_ui import CONNECTED
 from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.arca import ArcaError, ArcaProblem, _timestamp
 from mostrador.cart import CartError, money
@@ -199,7 +200,8 @@ class HistoryWindow(tk.Toplevel):
         self.more_button = ttk.Button(display, text="Siguiente", command=lambda: self.search(self.page + 1))
         self.detail_button = ttk.Button(display, text="Ver seleccionada", command=self.open_selection)
         self.remote_button = ttk.Button(display, text="Consultar ID en ARCA", command=self.open_identifier)
-        for button in (self.previous_button, self.more_button, self.detail_button, self.remote_button):
+        self.resend_button = ttk.Button(display, text="Reenviar", command=self.resend)
+        for button in (self.previous_button, self.more_button, self.detail_button, self.remote_button, self.resend_button):
             button.pack(side="left", padx=(0, 5))
         self.text = ScrolledText(frame, height=13, width=85, wrap="word", state="disabled")
         self.text.pack(fill="both", expand=True, pady=6)
@@ -310,6 +312,20 @@ class HistoryWindow(tk.Toplevel):
                               money(Decimal(total)), SALE_LABELS.get(state, state)))
         self.buttons()
 
+    def resend(self):
+        selected = self.sales.selection()
+        if not selected or not self.session:
+            return
+        try:
+            queued = self.panel.outbox.resend(self.session.info, selected[0])
+        except sqlite3.Error:
+            self.notice.set("No se pudo actualizar la cola de ventas.")
+            return
+        self.search(self.page)
+        self.panel.refresh_sales_status()
+        self.notice.set("Venta pendiente de envío." if queued else
+                        "Solo podés reenviar tus ventas de este puesto rechazadas por acreditación de pagos declarados.")
+
     def buttons(self):
         current = self.session
         ready = self.scope is not None and current is not None and self.panel.job is None and not self.panel.editing
@@ -319,7 +335,10 @@ class HistoryWindow(tk.Toplevel):
                  and pending.command["operator_id"] == str(current.info.operator_id))
         can_correct = (online and VOID_SALE in online.info.permissions and online.info.active_cash_shift
                        and self.options and self.options.lines and not pending)
+        selected = self.sales.selection()
         states = (
+            (self.resend_button, ready and "sell" in current.info.permissions and selected
+             and self.rows.get(selected[0], (None,))[-1] == "review"),
             (self.search_button, ready), (self.previous_button, ready and self.page > 0),
             (self.more_button, ready and self.more_rows), (self.detail_button, ready and self.sales.selection()),
             (self.remote_button, ready and self.query["identifier"].get().strip()),
@@ -497,7 +516,7 @@ class HistoryWindow(tk.Toplevel):
             updated, value, error = result
             if updated is not None:
                 panel.accept_session(updated)
-                panel.connection = "Disponible por conexión privada."
+                panel.connection = CONNECTED
             if error is None:
                 accept(value)
             elif isinstance(error, ArcaError):
