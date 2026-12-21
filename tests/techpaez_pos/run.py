@@ -35,6 +35,8 @@ from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados import CUSTOMERS, FiadosClient
 from mostrador.fiados_panel import CollectionDialog, FiadosWindow
 from mostrador.sale_sync import SALES_PATH
+from mostrador.drafts import DraftStore
+from mostrador.supplier_payments import PaymentQueue, fields
 
 OPEN_LINE = "Golosina ocasional de prueba"
 
@@ -69,8 +71,8 @@ def queue_record(panel, identifier):
 
 def open_account(root, window, identifier):
     window.query.set(CUSTOMER)
-    press(root, window.panel, window.search_button)
-    assert str(identifier) in window.people.get_children()
+    # Las cuentas se copian al puesto en segundo plano y se filtran al escribir.
+    wait(root, lambda: str(identifier) in window.people.get_children(), "No llegó la cuenta de prueba")
     window.people.selection_set(str(identifier))
     root.update()
     press(root, window.panel, window.open_button)
@@ -202,6 +204,7 @@ class Circuit:
 
         def pay(dialog):
             dialog.method.current(tuple(ELECTRONIC_METHODS).index("mercado_pago"))
+            dialog.method.event_generate("<<ComboboxSelected>>")
             dialog.electronic_amount.set("300")
             dialog.register_button.invoke()
             wait(root, lambda: not dialog.verifying)
@@ -218,7 +221,7 @@ class Circuit:
             modal(dialog, FiadosWindow, dialog.choose_customer.invoke, choose)
             dialog.credit_amount.set("500")
             dialog.received.set("500")
-            assert money(200) in dialog.summary.get()
+            assert money(200) in dialog.change_label.cget("text")
             self.links["Cristi"].lose = SALES_PATH
             dialog.confirm_button.invoke()
             wait(root, lambda: not dialog.verifying)
@@ -410,7 +413,8 @@ class Circuit:
         assert [totals[field] for field in ("cash_sales", "electronic_sales", "new_debt", "cash_collections", "cash_refunds")] == [
             "1500.00", "300.00", "500.00", "450.00", "50.00",
         ], totals
-        assert "Resumen del turno" in cash.summary.get() and "fiado $500)" in cash.summary.get(), cash.summary.get()
+        summary = cash.summary.get("1.0", "end")
+        assert "Efectivo esperado $2.900" in summary and "Fiado nuevo $500" in summary, summary
         self.links["Cristi"].lose = POS_PREFIX + f"cash-shifts/{self.ids['shift']}/close"
         cash_amount(root, cash, "close", "2895")
         assert cash.context()[1] and self.links["Cristi"].lose is None
@@ -430,6 +434,32 @@ class Circuit:
         assert self.ids["new_shift"] != self.ids["shift"]
         assert str(app.arca.selected_shift.shift_id) == self.ids["new_shift"], "La sesión no tomó el turno nuevo"
         print("ARQUEO: $2.900 esperados, $2.895 contados, diferencia −$5; turno nuevo con $700 y ventas en cero.", flush=True)
+
+    def supplier_payment(self):
+        """Un puesto paga y el otro corrige y anula, con la cola local y el historial reales."""
+        queues = {}
+        for name in self.stations:
+            client, session = self.client_session(name)
+            store = DraftStore(self.directory / f"pagos-{name}.sqlite3")
+            queues[name] = PaymentQueue(store, client.station.origin, session.info), client, session
+            queues[name][0].refresh(client, session)
+        queue, client, session = queues["Cristi"]
+        data = fields(None, "100", "Remito (En Negro)", "Efectivo")
+        payment = queue.stage("supplier_payment", shift_id=self.ids["new_shift"], **data)
+        queue.deliver(client, session)
+        assert not queue.pending() and queue.expected(self.ids["new_shift"]) == 600
+        queue, client, session = queues["Kirchner"]
+        [item] = queue.history(client, session)["items"]
+        assert (item["payment_id"], item["amount"], item["active"]) == (payment, "100.00", True), item
+        queue.stage("correct_payment", shift_id=item["shift_id"], payment_id=payment,
+                    **fields(None, "40", "Factura (En Blanco)", "Efectivo"))
+        queue.deliver(client, session)
+        assert not queue.pending() and queue.expected(self.ids["new_shift"]) == 660, queue.pending()
+        queue.stage("void_payment", shift_id=item["shift_id"], payment_id=payment)
+        queue.deliver(client, session)
+        [item] = queue.history(client, session)["items"]
+        assert not queue.pending() and queue.expected(self.ids["new_shift"]) == 700 and not item["active"], item
+        print("PROVEEDORES: Cristi pagó $100; Kirchner lo corrigió a $40 y lo anuló; la caja siguió cada cambio.", flush=True)
 
     def check_server(self):
         counts = backend("arca", """
@@ -468,6 +498,7 @@ with SessionLocal() as db:
         self.run("Kirchner", self.prepare_kirchner)
         self.run("Cristi", self.close)
         self.run("Cristi", self.recover_and_open, select=False)
+        self.supplier_payment()
         self.check_server()
 
 
