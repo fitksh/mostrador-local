@@ -92,7 +92,7 @@ class CashWindow(tk.Toplevel):
             ("deposit", "Registrar ingreso…", lambda: self.move("deposit")),
             ("withdrawal", "Registrar retiro…", lambda: self.move("withdrawal")),
             ("payment", "Pago a proveedor", self.pay),
-            ("history", "Pagos y anulaciones…", self.payments),
+            ("history", "Pagos: corregir o anular…", self.payments),
             ("print", "Imprimir resumen", self.print_summary),
             ("prepare", "Preparar o actualizar cierre", self.prepare),
             ("cancel", "Cancelar preparación", self.cancel_prepare),
@@ -208,7 +208,7 @@ class CashWindow(tk.Toplevel):
             "refresh": ready, "open": online and current is None and info.cash_register_id and "open_cash" in info.permissions,
             "deposit": can_move, "withdrawal": can_move,
             "payment": ready and payment_shift and not paused and not closed and pending is None,
-            "history": ready and (payment_shift or queued),
+            "history": ready and (self.panel.online_session or payment_shift or queued),
             "print": ready and valid and fresh and not (progress and progress.pending),
             "prepare": ready and pending is None and active,
             "cancel": ready and pending is None and active and paused,
@@ -332,21 +332,59 @@ class CashWindow(tk.Toplevel):
                 raise
 
     def pay(self):
-        self._payment_form(False)
+        self._payment_dialogs(lambda queue, shift: PaymentDialog(self, queue, shift, self.session).result)
 
-    def payments(self):
-        self._payment_form(True)
+    def payments(self, before=None, shown=()):
+        """Con conexión trae los pagos de todos los turnos. Sin ella muestra los del turno guardado."""
+        panel, session = self.panel, self.session
+        if session is None or panel.job is not None:
+            return
+        if panel.online_session is None:
+            self.show_payments(None)
+            return
+        client, queue = panel.client, self.queue()
 
-    def _payment_form(self, history):
+        def run():
+            # Refrescar primero: el turno pudo cerrarse desde otro puesto.
+            if before is None:
+                queue.refresh(client, session)
+            page = queue.history(client, session, before)
+            return page | {"items": [*shown, *page["items"]]}
+
+        def failed(problem):
+            if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
+                panel.connection_lost(problem)
+            self.message.set("No se pudieron consultar los pagos anteriores.")
+            self.after_idle(self.show_payments, None)
+
+        self.message.set("Consultando pagos…")
+        panel.start(run, lambda page: self.after_idle(self.show_payments, page), reject=failed, update_connection=False)
+
+    def show_payments(self, history):
+        if self.session is None:
+            return
+        if history:
+            self.message.set("")
+
+        def dialogs(queue, shift):
+            result = PaymentHistory(self, queue, shift, history).result
+            action, value = result or (None, None)
+            if action == "correct":
+                return PaymentDialog(self, queue, shift, self.session, value).result
+            if action == "more":
+                self.after_idle(lambda: self.payments(value, history["items"]))
+                return None
+            return action
+
+        self._payment_dialogs(dialogs)
+
+    def _payment_dialogs(self, dialogs):
         self.panel.editing = True
         try:
             queue = self.queue()
-            shift = queue.current or queue.snapshot().get("shift_id")
-            dialog = (PaymentHistory(self, queue, shift) if history else
-                      PaymentDialog(self, queue, shift, self.session))
-            if dialog.result:
+            if dialogs(queue, queue.current or queue.snapshot().get("shift_id")):
                 self.fresh = False
-                self.message.set("Operación guardada. Consultá el estado en Pagos y anulaciones.")
+                self.message.set("Operación guardada. Consultá el estado en Pagos: corregir o anular.")
         except sqlite3.Error:
             self.message.set("No se pudo acceder a la base de pagos.")
         finally:

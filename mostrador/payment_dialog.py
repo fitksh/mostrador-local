@@ -6,16 +6,17 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from tkinter import messagebox, ttk
 
-from mostrador.amount_input import amount_entry
+from mostrador.amount_input import amount_entry, group_thousands
 from mostrador.cart import CartError, money
 from mostrador.supplier_payments import METHODS, TYPES, fields, key
 from mostrador.window_placement import CenteredDialog
 
 
 class PaymentDialog(CenteredDialog):
-    def __init__(self, parent, queue, shift, session):
-        self.queue, self.shift, self.session = queue, shift, session
-        super().__init__(parent, "Pago a proveedor")
+    def __init__(self, parent, queue, shift, session, item=None):
+        """Con `item` corrige ese pago, de cualquier turno. Sin él registra uno nuevo."""
+        self.queue, self.shift, self.session, self.item = queue, shift, session, item
+        super().__init__(parent, "Corregir pago" if item else "Pago a proveedor")
 
     def body(self, parent):
         self.items, _ = self.queue.cached()
@@ -42,13 +43,37 @@ class PaymentDialog(CenteredDialog):
             field.grid(row=row, column=1, pady=4, sticky="ew")
             self.inputs.append(field)
         amount_entry(self.inputs[0])
+        if self.item:
+            self.fill(parent)
         return entry
+
+    def fill(self, parent):
+        item = self.item
+        supplier = item["supplier_id"]
+        if supplier is None:
+            self.local.set(True)
+            self.filter()
+        else:
+            if all(i["id"] != supplier for i in self.items):
+                # El proveedor pudo archivarse después del pago.
+                self.items.append(dict(id=supplier, name=item["name"], alias=None))
+            self.search.set(item["name"])
+            self.matches.selection_set(next(j for j, i in enumerate(self.visible) if i["id"] == supplier))
+        detail = "" if supplier is None and item["description"] == "Gasto del local" else item["description"]
+        self.inputs[0].insert(0, group_thousands(str(int(Decimal(item["amount"])))))
+        self.inputs[1].current(list(TYPES.values()).index(item["expense_type"]))
+        self.inputs[2].current(list(METHODS.values()).index(item["payment_method"]))
+        self.inputs[3].insert(0, item["receipt_number"] or "")
+        self.inputs[4].insert(0, detail[:200])
+        if item["shift_id"] != self.shift:
+            ttk.Label(parent, text="La caja de ese turno ya cerró: se corrige el egreso y el arqueo queda como se confirmó.",
+                      wraplength=440).grid(row=9, columnspan=2, sticky="w", pady=(6, 0))
 
     def buttonbox(self):
         bar = ttk.Frame(self, padding=8)
         bar.pack(fill="x")
         ttk.Button(bar, text="Cancelar", command=self.cancel).pack(side="left")
-        ttk.Button(bar, text="Registrar pago", command=self.ok).pack(side="right")
+        ttk.Button(bar, text="Guardar corrección" if self.item else "Registrar pago", command=self.ok).pack(side="right")
         self.bind("<Escape>", self.cancel)
 
     def filter(self, *_):
@@ -88,25 +113,36 @@ class PaymentDialog(CenteredDialog):
                 raise CartError("Elegí un proveedor o marcá Gasto del local.")
             item = None if self.local.get() else self.visible[choice[0]]
             data = fields(item["id"] if item else None, *(i.get() for i in self.inputs))
-            self.result = self.queue.stage("supplier_payment", shift_id=self.shift, **data)
+            if self.item:
+                self.result = self.queue.stage("correct_payment", shift_id=self.item["shift_id"],
+                                               payment_id=self.item["payment_id"], **data)
+            else:
+                self.result = self.queue.stage("supplier_payment", shift_id=self.shift, **data)
             return True
         except (CartError, sqlite3.Error) as error:
-            messagebox.showerror("Pago a proveedor", str(error), parent=self)
+            messagebox.showerror(self.title(), str(error), parent=self)
             return False
 
 
 class PaymentHistory(CenteredDialog):
-    def __init__(self, parent, queue, shift):
-        self.queue, self.shift = queue, shift
-        super().__init__(parent, "Pagos del turno y operaciones pendientes")
+    """Pagos de todos los turnos con conexión, o los del turno guardado sin ella.
+
+    El resultado es ("correct", pago), ("more", cursor) o ("saved", None).
+    """
+
+    def __init__(self, parent, queue, shift, history=None):
+        self.queue, self.shift, self.history = queue, shift, history
+        super().__init__(parent, "Pagos y operaciones pendientes")
 
     def body(self, parent):
         self.rows = []
-        self.listing = tk.Listbox(parent, width=85, height=14)
-        self.listing.pack()
-        scrollbar = ttk.Scrollbar(parent, orient="horizontal", command=self.listing.xview)
-        self.listing.configure(xscrollcommand=scrollbar.set)
-        scrollbar.pack(fill="x")
+        self.listing = tk.Listbox(parent, width=95, height=16)
+        bar = ttk.Scrollbar(parent, command=self.listing.yview)
+        across = ttk.Scrollbar(parent, orient="horizontal", command=self.listing.xview)
+        self.listing.configure(yscrollcommand=bar.set, xscrollcommand=across.set)
+        self.listing.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+        across.grid(row=1, column=0, sticky="ew")
         suppliers, state = self.queue.cached()
         names = {item["id"]: item["name"] for item in suppliers}
         methods = {value: label for label, value in METHODS.items()}
@@ -114,41 +150,72 @@ class PaymentHistory(CenteredDialog):
         for uid, kind, payload, problem, status, attempts in self.queue.pending():
             cmd = json.loads(payload)
             title = cmd.get("name", "Anulación")
-            if kind == "supplier_payment":
+            if kind in ("supplier_payment", "correct_payment"):
                 supplier = names.get(cmd["supplier_id"], "Gasto del local" if not cmd["supplier_id"] else "Proveedor")
                 title = (f"{supplier} · {money(Decimal(cmd['amount']))} · {documents[cmd['expense_type']]} · "
                          f"{methods[cmd['payment_method']]}")
-                if status == "pending" and not attempts and cmd["shift_id"] == self.shift:
+                if kind == "correct_payment":
+                    title = "Corrección · " + title
+                elif status == "pending" and not attempts and cmd["shift_id"] == self.shift:
                     status = "unsent"
             self.listing.insert("end", f"{title} · {problem or 'Pendiente de envío'} · {uid[:8]}")
-            self.rows.append((status, uid))
-        if self.shift and state.get("shift_id") == self.shift:
-            for row in reversed(state["items"]):
-                method = methods[row["payment_method"]]
-                at = datetime.fromisoformat(row["occurred_at"]).astimezone()
-                title = (f"{at:%H:%M} · {row['name']} · {money(Decimal(row['amount']))} · "
-                         f"{documents[row['expense_type']]} · {method}")
-                self.listing.insert("end", title if row["active"] else "Anulado · " + title)
-                self.rows.append(("active" if row["active"] else "void", row["payment_id"]))
-        ttk.Label(parent, text="Para corregir, anulá el pago y cargalo de nuevo con el turno abierto.").pack()
+            self.rows.append((status, uid, None))
+        if self.history:
+            items = self.history["items"]
+        else:
+            items = [{"shift_id": self.shift} | row for row in reversed(state["items"])] if self.shift and state.get("shift_id") == self.shift else []
+        for row in items:
+            at = datetime.fromisoformat(row["occurred_at"]).astimezone()
+            title = (f"{at:%d/%m/%Y %H:%M} · {row['name']} · {money(Decimal(row['amount']))} · "
+                     f"{documents[row['expense_type']]} · {methods[row['payment_method']]}")
+            self.listing.insert("end", title if row["active"] else "Anulado · " + title)
+            self.rows.append(("active" if row["active"] else "void", row["payment_id"], row))
+        note = ("Cualquier pago se puede corregir o anular, aunque la caja de ese día ya esté cerrada." if self.history
+                else "Sin conexión se ven sólo los pagos del turno. Los anteriores aparecen al volver la red.")
+        ttk.Label(parent, text=note).grid(row=2, column=0, sticky="w", pady=(6, 0))
         return self.listing
 
     def buttonbox(self):
-        ttk.Button(self, text="Volver", command=self.cancel).pack(side="left", padx=8, pady=8)
-        ttk.Button(self, text="Anular pago o descartar rechazo", command=self.ok).pack(side="right", padx=8)
+        bar = ttk.Frame(self, padding=8)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Volver", command=self.cancel).pack(side="left")
+        if self.history and self.history["next_cursor"]:
+            ttk.Button(bar, text="Ver más antiguos", command=self.more).pack(side="left", padx=8)
+        ttk.Button(bar, text="Anular pago o descartar rechazo", command=self.ok).pack(side="right")
+        ttk.Button(bar, text="Corregir pago…", command=self.correct).pack(side="right", padx=8)
         self.bind("<Escape>", self.cancel)
+
+    def more(self):
+        self.result = ("more", self.history["next_cursor"])
+        self.cancel()
+
+    def correct(self):
+        if not self.listing.curselection():
+            return
+        index, = self.listing.curselection()
+        state, _, item = self.rows[index]
+        if state != "active":
+            messagebox.showinfo("Pagos", "Elegí un pago vigente y ya confirmado por ArcaDyS.", parent=self)
+            return
+        if "supplier_id" not in item:  # Copia local anterior a esta versión.
+            messagebox.showinfo("Pagos", "Conectate a ArcaDyS para actualizar los pagos.", parent=self)
+            return
+        self.result = ("correct", item)
+        self.cancel()
 
     def validate(self):
         if not self.listing.curselection():
             return False
         index, = self.listing.curselection()
-        state, uid = self.rows[index]
+        state, uid, item = self.rows[index]
         if state not in ("active", "review", "unsent"):
             messagebox.showinfo("Pagos", "Solo se pueden anular pagos confirmados vigentes.", parent=self)
             return False
         question = {"review": "¿Descartar este rechazo ya revisado?",
                     "unsent": "¿Cancelar este pago antes de enviarlo?",
                     "active": "¿Anular el egreso y su retiro si fue en efectivo?"}[state]
+        if item and item["shift_id"] != self.shift:
+            question = "¿Anular el egreso? La caja de ese turno ya cerró y su arqueo no cambia."
         if not messagebox.askyesno("Pagos", question + "\n" + self.listing.get(index), parent=self):
             return False
         try:
@@ -159,8 +226,8 @@ class PaymentHistory(CenteredDialog):
             elif state == "unsent":
                 self.queue.cancel_unsent(uid, self.shift)
             else:
-                self.queue.stage("void_payment", shift_id=self.shift, payment_id=uid)
-            self.result = True
+                self.queue.stage("void_payment", shift_id=item["shift_id"], payment_id=uid)
+            self.result = ("saved", None)
             return True
         except (sqlite3.Error, CartError) as error:
             messagebox.showerror("Pagos", str(error), parent=self)

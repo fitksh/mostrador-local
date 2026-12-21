@@ -15,7 +15,7 @@ from mostrador.sale_sync import _receipt_time, retry_delay
 METHODS = {"Efectivo": "cash", "Transferencia": "transfer", "Mercado Pago": "mercado_pago", "Débito": "debit"}
 TYPES = {"Factura (En Blanco)": "white", "Remito (En Negro)": "black"}
 ROUTES = {"create_supplier": "suppliers", "supplier_payment": "supplier-payments",
-          "void_payment": "supplier-payments/void"}
+          "correct_payment": "supplier-payments/correct", "void_payment": "supplier-payments/void"}
 
 
 def create_schema(db):
@@ -38,6 +38,22 @@ def fields(supplier_id, amount, document, method, number="", detail=""):
         raise CartError("Revisá el número (hasta 80 caracteres) y el detalle (hasta 200).")
     return dict(supplier_id=supplier_id, amount=f"{value:.2f}", expense_type=TYPES[document],
                 payment_method=METHODS[method], receipt_number=number.strip(), description=detail.strip())
+
+
+def _check_items(items):
+    if not isinstance(items, list):
+        raise ValueError
+    for item in items:
+        UUID(item["payment_id"])
+        UUID(item["shift_id"])
+        _timestamp(item["occurred_at"])
+        if (type(item["active"]) is not bool or not isinstance(item["name"], str)
+                or type(item["supplier_id"]) not in (int, type(None))
+                or not isinstance(item["description"], str) or not isinstance(item["receipt_number"] or "", str)
+                or item["payment_method"] not in METHODS.values()
+                or item["expense_type"] not in TYPES.values()
+                or not Decimal(item["amount"]).is_finite()):
+            raise ValueError
 
 
 def key(name):
@@ -72,20 +88,11 @@ class PaymentQueue:
         state = client.request("GET", POS_PREFIX + "supplier-payments", 200, **options)
         data = client.request("GET", POS_PREFIX + "suppliers", 200, **options) if catalog else None
         try:
-            if not isinstance(state["items"], list):
-                raise ValueError
+            _check_items(state["items"])
             if state["shift_id"]:
                 UUID(state["shift_id"])
             if state["expected_cash"] is not None and not Decimal(state["expected_cash"]).is_finite():
                 raise ValueError
-            for item in state["items"]:
-                UUID(item["payment_id"])
-                _timestamp(item["occurred_at"])
-                if (type(item["active"]) is not bool or not isinstance(item["name"], str)
-                        or item["payment_method"] not in METHODS.values()
-                        or item["expense_type"] not in TYPES.values()
-                        or not Decimal(item["amount"]).is_finite()):
-                    raise ValueError
             if catalog:
                 _timestamp(data["generated_at"])
                 if len(data["version"]) != 64 or not isinstance(data["items"], list) or any(
@@ -101,6 +108,19 @@ class PaymentQueue:
                 catalog=COALESCE(excluded.catalog, supplier_cache.catalog), snapshot=excluded.snapshot""",
                        (*self.scope, json.dumps(data) if catalog else None, json.dumps(state)))
         return state
+
+    @staticmethod
+    def history(client, session, before=None):
+        """Pagos de todos los puestos y turnos, del más nuevo al más viejo. Requiere conexión."""
+        path = POS_PREFIX + "supplier-payments/history" + (f"?before={before}" if before else "")
+        page = client.request("GET", path, 200, operator_token=session.token, max_response=4 * 1024 * 1024)
+        try:
+            _check_items(page["items"])
+            if type(page["next_cursor"]) not in (int, type(None)):
+                raise ValueError
+        except (KeyError, TypeError, ArithmeticError, AttributeError, ValueError):
+            raise ArcaError(ArcaProblem.RESPONSE) from None
+        return page
 
     def new_supplier(self, name):
         name = " ".join(name.split())
@@ -119,9 +139,12 @@ class PaymentQueue:
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if kind != "create_supplier":
-                if not shift_id or shift_id != (self.current or self.snapshot().get("shift_id")):
+                current = self.current or self.snapshot().get("shift_id")
+                if not shift_id or (kind == "supplier_payment" and shift_id != current):
                     raise CartError("Verificá el turno abierto antes de pagar.")
-                require_unpaused(db, station, shift_id)
+                # Corregir o anular un pago de un turno anterior no toca la caja abierta.
+                if shift_id == current:
+                    require_unpaused(db, station, shift_id)
                 cmd["shift_id"] = shift_id
             db.execute("""INSERT INTO supplier_outbox(id,origin,station_id,operator_id,shift_id,kind,command)
                           VALUES (?,?,?,?,?,?,?)""", (uid, *self.scope, shift_id, kind, json.dumps(cmd)))

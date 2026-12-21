@@ -87,6 +87,13 @@ Al cobrar con efectivo o medios electrónicos, **Guardar venta** registra el imp
 - Para cobrar una deuda, abrí la cuenta desde **Fiados** y elegí **Cobrar deuda**. Podés cobrar un abono parcial o todo el saldo, en efectivo, por medio electrónico acreditado o con ambos. ARCA refresca el saldo y registra el ingreso como cobranza.
 - Ambas operaciones requieren una sesión vigente, permisos y un turno abierto. Las ventas sin conexión requieren además la autorización local vigente y catálogo de venta. Los fiados y abonos iniciados sin red se envían automáticamente al reconectar con el mismo operador y puesto. Consultá **Envío de ventas** para ver sus IDs. Si se corta la conexión al enviar, el puesto guarda el UUID y bloquea volver a cobrar esa operación desde cero. Al reconectar, ingresá con el puesto y operador de origen y usá **Consultar resultado** en el carrito o **Consultar abono pendiente** en Fiados. Mostral busca el recibo central. Si aún falta, respeta la espera de reintento y conserva el comando y el UUID originales. Si ARCA rechaza el comando porque quedó fuera de la sesión original, revisá el aviso y el saldo antes de confirmar nuevamente.
 
+### Pagar a proveedores y corregir pagos
+
+- En **Caja → Pago a proveedor** registrás el pago con el turno abierto. Para un gasto sin proveedor, marcá **Gasto del local (sin proveedor)**.
+- **Pagos: corregir o anular…** muestra los pagos de todos los turnos y puestos, del más nuevo al más viejo. Cualquier operador puede corregir o anular cualquiera, sin límite de tiempo y aunque no haya un turno abierto. **Ver más antiguos** trae los anteriores.
+- Si la caja de ese pago ya cerró, cambia el egreso en Gestión y el arqueo queda como se confirmó.
+- Sin conexión se ven sólo los pagos del turno. Las correcciones quedan guardadas y se envían al reconectar con el mismo puesto y operador. El efectivo esperado se actualiza cuando ArcaDyS las confirma.
+
 ### Enviar ventas y trabajar sin conexión
 
 - **Envío de ventas** muestra la cola del puesto, la última confirmación de ARCA y las operaciones para revisar. Mostral envía automáticamente al ingresar con el mismo puesto y operador que realizó la venta. Si se pierde una respuesta, consulta ese ID y verifica el contenido guardado por ARCA. Si hace falta reenviar, conserva el mismo ID, mensaje y cobro. Una venta para revisar conserva su ID y su detalle local para conciliarla.
