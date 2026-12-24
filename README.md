@@ -257,3 +257,18 @@ El entorno `mostral-produccion` admite solo `main`. `MOSTRAL_SIGNING_KEY` guarda
 Mostral lee `/api/internal/mostrador/v2/catalog/` con la CA y la credencial del puesto. La revisión SHA-256 del contrato de DYS cubre el esquema y las fichas ordenadas por ID. Cada ficha incluye un ID estable, código interno, estado, visibilidad web, modalidad, unidad base del precio y referencias opcionales de PLU. Un `null` en `price_ars` indica precio pendiente. Para las etiquetas con varios PLU, Mostral toma la primera referencia en orden numérico.
 
 El importador valida recuento, huella y fichas antes de escribir. En la sincronización valida también el ETag. Los siguientes cambios se aplican en una transacción SQLite. Las importaciones manuales v1 siguen disponibles para las copias antiguas del mismo perfil. Guardá catálogos y datos operativos fuera del repositorio.
+
+## Revisar bajas del catálogo de venta
+
+Mostral conserva la copia vigente si el total de productos activos o de activos con precio
+cae más del 20 % y se pierden al menos 10, o si queda menos de la mitad.
+El mínimo evita alertas por ajustes chicos y la segunda regla cubre casos como pasar de 3 a 1.
+Se compara la caída neta. La lista identifica por ID las fichas anteriores que faltan,
+quedaron inactivas o perdieron el precio. Sin productos activos se rechaza el archivo.
+
+La actualización automática deja un indicador **Revisar … bajas** sin abrir ventanas.
+Hacé clic para revisar la lista. Si tenés dudas, elegí **Conservar catálogo** y consultá
+con el comercio. Si autorizó el cambio, elegí **Aceptar baja autorizada**.
+Mostral vuelve a descargar y comprueba ambas revisiones completas. Si cambió el contenido,
+la autorización ya no sirve. Cada puesto revisa por separado. Al importar un JSON de venta
+la misma revisión se abre directamente y se vuelve a leer el archivo antes de aplicarlo.

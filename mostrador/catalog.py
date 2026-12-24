@@ -71,6 +71,42 @@ class Snapshot:
     legacy_plu: list[tuple]
 
 
+class CatalogReduction(CatalogError):
+    def __init__(self, current, incoming, missing):
+        self.approval = (current.revision, incoming.revision)
+        self.missing = missing
+        super().__init__(f"Faltan {len(missing)} productos. Revisá la baja antes de actualizar.")
+
+
+def _check_reduction(db, current, snapshot, approval):
+    active = {row[0]: row[4] for row in snapshot.products if row[7]}
+    if not active:
+        raise CatalogError("El catálogo no tiene productos activos.")
+    if not current:
+        return
+    old = db.execute("SELECT id, name, presentation, price_ars FROM product WHERE active ORDER BY name, id").fetchall()
+    missing = []
+    for key, name, presentation, price in old:
+        if key not in active:
+            reason = "ausente o inactivo"
+        elif price is not None and active[key] is None:
+            reason = "sin precio"
+        else:
+            continue
+        missing.append(f"#{key} · {name} {presentation} · {reason}")
+
+    def abnormal(before, after):
+        loss = before - after
+        return loss * 2 > before or (loss >= 10 and loss * 5 > before)
+
+    priced_before = sum(row[3] is not None for row in old)
+    priced_after = sum(price is not None for price in active.values())
+    if abnormal(len(old), len(active)) or abnormal(priced_before, priced_after):
+        change = CatalogReduction(current, snapshot.revision, missing)
+        if approval != change.approval:
+            raise change
+
+
 class Catalog:
     def __init__(self, path: Path, *, label_station: bool = True):
         self.path = path
@@ -217,7 +253,7 @@ class Catalog:
 
     def import_file(
         self, path: Path, *, expected_schema: int | None = None, expected_revision: str | None = None,
-        test_backup: Path | None = None,
+        test_backup: Path | None = None, approval: tuple[str, str] | None = None,
     ) -> bool:
         snapshot = read_snapshot(path)
         revision = snapshot.revision
@@ -249,6 +285,7 @@ class Catalog:
                         return False
                     if not is_newer:
                         raise CatalogError("El archivo es anterior o tiene la misma fecha que el catálogo vigente.")
+            _check_reduction(db, None if test_backup else current, snapshot, approval)
             previous = self._label_products(db) if current and test_backup is None else None
             self._replace_catalog(db, snapshot)
             self._record_application(db, revision, previous=current)

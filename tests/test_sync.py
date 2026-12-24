@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from mostrador.catalog import LEGACY_PROFILE, SALES_PROFILE, TEST_PROFILE, Catalog, CatalogError, make_snapshot
+from mostrador.catalog import LEGACY_PROFILE, SALES_PROFILE, TEST_PROFILE, Catalog, CatalogError, CatalogReduction, make_snapshot
 from mostrador.sync import (
     HOST, PORT, RESOURCE, SOCKET_TIMEOUT, SyncError, SyncResult, sync_catalog,
 )
@@ -70,6 +70,51 @@ class SyncTest(unittest.TestCase):
 
     def sync(self):
         return sync_catalog(self.db, self.ca)
+
+    def test_mass_removal_requires_review_of_exact_content(self):
+        first = self.snapshot(product(1), product(2), product(3))
+        self.respond(200, snapshot=first)
+        self.sync()
+        self.db.add_label(2)
+        reduced = self.snapshot(product(1), hour=21)
+        for _ in range(2):
+            self.respond(200, snapshot=reduced)
+            with self.assertRaises(CatalogReduction) as error:
+                self.sync()
+            self.assertEqual(self.db.revision().revision, first["revision"])
+            self.assertTrue(self.db.labels())
+            self.assertEqual([line.split()[0] for line in error.exception.missing], ["#2", "#3"])
+        approval = error.exception.approval
+        for replacement in (product(2), product(1, price_ars=300)):
+            self.respond(200, snapshot=self.snapshot(replacement, hour=22))
+            with self.assertRaises(CatalogReduction):
+                sync_catalog(self.db, self.ca, approval=approval)
+        self.respond(200, snapshot=reduced)
+        self.assertIs(sync_catalog(self.db, self.ca, approval=approval), SyncResult.UPDATED)
+        self.assertEqual(self.db.revision().count, 1)
+
+    def test_reduction_threshold_and_changed_base(self):
+        rows = [product(i) for i in range(1, 51)]
+        self.respond(200, snapshot=self.snapshot(*rows))
+        self.sync()
+        reduced = self.snapshot(*rows[:29], hour=22)
+        self.respond(200, snapshot=reduced)
+        with self.assertRaises(CatalogReduction) as error:
+            self.sync()
+        self.respond(200, snapshot=self.snapshot(*rows[:40], hour=21))
+        self.assertIs(self.sync(), SyncResult.UPDATED)  # exactamente 20 %
+        self.respond(200, snapshot=reduced)
+        with self.assertRaises(CatalogReduction):
+            sync_catalog(self.db, self.ca, approval=error.exception.approval)
+        self.assertEqual(self.db.revision().count, 40)
+
+    def test_inactive_or_unpriced_products_count_as_losses(self):
+        self.respond(200, snapshot=self.snapshot(product(1), product(2), product(3)))
+        self.sync()
+        for fields in (dict(active=False, legacy_plu_codes=[]), dict(price_ars=None)):
+            self.respond(200, snapshot=self.snapshot(product(1), product(2, **fields), product(3, **fields), hour=21))
+            with self.assertRaises(CatalogReduction):
+                self.sync()
 
     def test_first_boot_200_restart_and_304_use_the_committed_revision(self):
         image = png("red")

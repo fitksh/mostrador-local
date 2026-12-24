@@ -5,7 +5,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from mostrador.catalog import LEGACY_PROFILE, Catalog, CatalogError, make_snapshot
+from mostrador.catalog import LEGACY_PROFILE, Catalog, CatalogError, CatalogReduction, make_snapshot
 
 
 def product(product_id, **fields):
@@ -176,6 +176,18 @@ class CatalogTest(unittest.TestCase):
             self.db.import_file(self.file)
         self.assertEqual(self.db.revision(), previous)
         self.assertEqual([p["id"] for p in self.db.search("")], [42])
+
+    def test_manual_import_reviews_reduction_and_rejects_zero_active(self):
+        original = self.write([product(1), product(2), product(3)])
+        self.db.import_file(self.file)
+        self.write([product(1, active=False)], when="2026-11-30T21:00:00-03:00")
+        with self.assertRaisesRegex(CatalogError, "no tiene productos activos"):
+            self.db.import_file(self.file)
+        self.write([product(1)], when="2026-11-30T21:00:00-03:00")
+        with self.assertRaises(CatalogReduction) as error:
+            self.db.import_file(self.file)
+        self.assertEqual(self.db.revision().revision, original["revision"])
+        self.assertTrue(self.db.import_file(self.file, approval=error.exception.approval))
 
     def test_backup_and_updated_revision(self):
         self.write([product(42), product(43)])

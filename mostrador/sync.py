@@ -142,7 +142,8 @@ def _sync_lock(directory: Path):
             yield True
 
 
-def sync_catalog(catalog: Catalog, ca_path: Path, *, test_backup: Path | None = None) -> SyncResult:
+def sync_catalog(catalog: Catalog, ca_path: Path, *, test_backup: Path | None = None,
+                 approval: tuple[str, str] | None = None) -> SyncResult:
     with _sync_lock(catalog.path.parent) as acquired:
         if not acquired:
             return SyncResult.BUSY
@@ -158,5 +159,6 @@ def sync_catalog(catalog: Catalog, ca_path: Path, *, test_backup: Path | None = 
             if revision is None:
                 latest = catalog.revision()
                 return SyncResult.CURRENT if latest and latest.is_sales and latest.revision == current.revision else SyncResult.BUSY
-            applied = catalog.import_file(path, expected_schema=SALES_SCHEMA, expected_revision=revision, test_backup=test_backup)
+            applied = catalog.import_file(path, expected_schema=SALES_SCHEMA, expected_revision=revision,
+                                          test_backup=test_backup, approval=approval)
         return SyncResult.UPDATED if applied else SyncResult.CURRENT

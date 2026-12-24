@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageTk
 
@@ -15,7 +16,7 @@ from mostrador import theme
 from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME, OPERATIONS_FILENAME
 from mostrador.cart_window import SalePanel
-from mostrador.catalog import TEST_PROFILE, Catalog, CatalogError
+from mostrador.catalog import TEST_PROFILE, Catalog, CatalogError, CatalogReduction
 from mostrador.catalog_reporting import CatalogReporter
 from mostrador.credentials import CredentialError
 from mostrador.drafts import DraftCart, DraftError, DraftStore
@@ -70,6 +71,8 @@ class CounterWindow:
         self.sync_poll = None
         self.pill_timer = None
         self.last_verified = None
+        self.reduction = None
+        self.reviewing = False
         self.sync_failed = False
         self.sync_message = "Pendiente de revisión."
         self.ca_path = catalog.path.parent / CA_FILENAME
@@ -114,7 +117,7 @@ class CounterWindow:
         bar = tk.Frame(root, background=theme.SURFACE, highlightthickness=1, highlightbackground=theme.BORDER)
         bar.pack(fill="x")
         tk.Label(bar, image=self.brand_image, background=theme.SURFACE).pack(side="left", padx=(16, 18), pady=10)
-        self.catalog_pill = Pill(bar, command=self.start_sync)
+        self.catalog_pill = Pill(bar, command=self.review_or_sync)
         self.catalog_pill.pack(side="left", padx=(0, 6))
         self.arca_pill = Pill(bar, command=lambda: self.arca.open_controls())
         self.arca_pill.pack(side="left", padx=(0, 6))
@@ -158,7 +161,7 @@ class CounterWindow:
         menu.add_command(label="Etiquetas de góndola…", command=self.open_labels)
         menu.add_separator()
         catalog_menu = tk.Menu(menu, tearoff=False)
-        catalog_menu.add_command(label="Actualizar ahora", command=self.start_sync)
+        catalog_menu.add_command(label="Actualizar ahora", command=self.review_or_sync)
         catalog_menu.add_command(label="Importar catálogo…", command=self.import_catalog)
         catalog_menu.add_command(label="Guardar respaldo…", command=self.save_backup)
         catalog_menu.add_command(label="Restaurar catálogo…", command=self.restore_catalog)
@@ -189,7 +192,7 @@ class CounterWindow:
             install = lambda release: self.install_update(installation, update_directory, release, version)
         UpdatePanel(bar, update_directory, version, install=install).pack(side="right", padx=(0, 16))
         # Se conserva como control oculto para el ensayo automatizado y para el menú Catálogo.
-        self.sync_button = ttk.Button(bar, text="Actualizar catálogo", command=self.start_sync)
+        self.sync_button = ttk.Button(bar, text="Actualizar catálogo", command=self.review_or_sync)
 
     # Estado ----------------------------------------------------------------
     def refresh_pills(self):
@@ -245,7 +248,9 @@ class CounterWindow:
             self.status.configure(text=f"{name} · {self.revision.count} productos · revisión "
                                        f"{self.revision.revision[:8]} del {date:%d/%m %H:%M}")
             stale = self.sync_failed or datetime.now(timezone.utc) - (self.last_verified or date) >= STALE_AFTER
-            if self.sync_job is not None:
+            if self.reduction:
+                self.catalog_pill.show(f"Revisar {len(self.reduction.missing)} bajas", "warn")
+            elif self.sync_job is not None:
                 self.catalog_pill.show("Catálogo · actualizando…", "idle")
             elif stale:
                 self.catalog_pill.show("Catálogo sin confirmar", "warn")
@@ -338,7 +343,12 @@ class CounterWindow:
         if not selected:
             return
         try:
-            applied = self.catalog.import_file(Path(selected))
+            try:
+                applied = self.catalog.import_file(Path(selected))
+            except CatalogReduction as change:
+                if not self.review_reduction(change):
+                    return
+                applied = self.catalog.import_file(Path(selected), approval=change.approval)
         except (OSError, CatalogError, sqlite3.Error) as exc:
             messagebox.showerror("Importar catálogo", f"{exc}\n\nLa copia anterior sigue disponible.", parent=self.root)
         else:
@@ -350,6 +360,8 @@ class CounterWindow:
 
     def catalog_changed(self, *, background=False):
         revision = self.catalog.revision()
+        if revision != self.revision:
+            self.reduction = None
         if revision != self.revision and self.cart_window is not None:
             self.cart_window.grid_view.clear_photos()
             self.cart_window.line_photos.clear()
@@ -371,8 +383,47 @@ class CounterWindow:
                 if callback is not None:
                     self.root.after_cancel(callback)
 
-    def start_sync(self, backup_path=None):
-        if self.sync_job is not None:
+    def review_reduction(self, change):
+        self.reviewing = True
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Revisar baja de productos")
+        dialog.transient(self.root)
+        source, target = change.approval
+        ttk.Label(dialog, text=f"Faltan {len(change.missing)} productos · {source[:10]} → {target[:10]}\n"
+                  "Conservamos el catálogo actual. Aceptá solo si el comercio autorizó estas bajas.",
+                  padding=12).pack()
+        accepted = False
+
+        def accept():
+            nonlocal accepted
+            accepted = True
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog, padding=10)
+        buttons.pack(side="bottom", fill="x")
+        ttk.Button(buttons, text="Conservar catálogo", command=dialog.destroy).pack(side="left")
+        ttk.Button(buttons, text="Aceptar baja autorizada", command=accept).pack(side="right")
+        rows = ScrolledText(dialog, width=72, height=14, wrap="word")
+        rows.insert("1.0", "\n".join(change.missing))
+        rows.configure(state="disabled")
+        rows.pack(fill="both", expand=True)
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        dialog.grab_set()
+        try:
+            self.root.wait_window(dialog)
+        finally:
+            self.reviewing = False
+        return accepted
+
+    def review_or_sync(self):
+        change = self.reduction
+        if change is None:
+            self.start_sync()
+        elif self.sync_job is None and self.review_reduction(change):
+            self.start_sync(approval=change.approval)
+
+    def start_sync(self, backup_path=None, *, approval=None):
+        if self.sync_job is not None or self.reviewing:
             return
         result = self.sync_job = SimpleQueue()
         self.sync_button.state(["disabled"])
@@ -381,7 +432,9 @@ class CounterWindow:
 
         def run():
             try:
-                outcome = sync_catalog(self.catalog, self.ca_path, test_backup=backup_path)
+                outcome = sync_catalog(self.catalog, self.ca_path, test_backup=backup_path, approval=approval)
+            except CatalogReduction as exc:
+                result.put((None, exc.with_traceback(None)))
             except (CatalogError, CredentialError, SyncError) as exc:
                 result.put((None, str(exc)))
             except Exception:
@@ -404,6 +457,8 @@ class CounterWindow:
         checked = datetime.now().astimezone()
         last_check = f" · {checked:%H:%M}"
         if error:
+            if isinstance(error, CatalogReduction):
+                self.reduction = error
             self.sync_failed = True
             self.sync_status.configure(text=f"DYS · Sin validar: {error}{last_check}")
             if backup_path:
@@ -413,6 +468,7 @@ class CounterWindow:
         elif outcome is SyncResult.BUSY:
             self.sync_status.configure(text="DYS · Otra instancia está sincronizando.")
         else:
+            self.reduction = None
             self.last_verified = datetime.now(timezone.utc)
             self.sync_failed = False
             self.catalog_changed(background=True)
