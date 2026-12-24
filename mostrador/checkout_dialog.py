@@ -433,7 +433,7 @@ class CheckoutDialog(CenteredDialog):
                 receipt = store.confirm(
                     order, context, received, catalog_revision, displayed_attempts=attempts,
                     credit=(fresh.customer_id, amount),
-                    stage=lambda db, row, order_id: checkout.stage_sale(origin, db, row, order_id),
+                    stage=lambda db, row, order_id: checkout.stage_sale(origin, db, row, order_id, fresh),
                 )
                 return receipt if context.offline else checkout.pending(order.id)
 

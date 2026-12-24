@@ -7,6 +7,7 @@ from decimal import Decimal
 from time import time
 
 from mostrador.arca import ArcaError, ArcaProblem
+from mostrador.recovery_log import archive
 from mostrador.fiados import Account, customer_command
 
 
@@ -74,7 +75,7 @@ class CreditAccounts:
             db.execute("BEGIN")
             timestamp = db.execute("SELECT updated_at FROM credit_snapshot WHERE origin=? AND station=?",
                                    self.scope).fetchone()
-            rows = db.execute("""SELECT customer_id, name, alias, phone, balance FROM credit_account
+            rows = db.execute("""SELECT customer_id, name, alias, phone, balance, creation_id FROM credit_account
                                  WHERE origin=? AND station=?""", self.scope)
             people = {row[0]: Account(*row) for row in rows}
             pending = db.execute("""SELECT command, review FROM credit_operation WHERE origin=?
@@ -111,9 +112,9 @@ class CreditAccounts:
                               AND received_at IS NULL AND attempts > 0 AND (review IS NULL OR lookup_only)
                           )""", self.scope)
             db.executemany("""INSERT INTO credit_account
-                           (origin, station, customer_id, name, alias, phone, balance, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                           [(*self.scope, p.customer_id, p.name, p.alias, p.phone, p.balance, now)
+                           (origin, station, customer_id, name, alias, phone, balance, updated_at, creation_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           [(*self.scope, p.customer_id, p.name, p.alias, p.phone, p.balance, now, p.creation_id)
                             for p in people if p.customer_id not in uncertain])
             oldest = db.execute("""SELECT MIN(updated_at) FROM credit_account
                                    WHERE origin=? AND station=? AND creation IS NULL""", self.scope).fetchone()[0]
@@ -146,13 +147,13 @@ class CreditAccounts:
 
     def create(self, fields):
         command = dict(customer_command(self.session, fields), offline=True)
-        person = Account(command["operation_id"], **fields, balance=0)
+        person = Account(command["operation_id"], **fields, balance=0, creation_id=command["operation_id"])
         with closing(self.drafts.connect()) as db, db:
             db.execute("""INSERT INTO credit_account
-                           (origin, station, customer_id, name, alias, phone, balance, updated_at, creation)
-                           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                           (origin, station, customer_id, name, alias, phone, balance, updated_at, creation, creation_id)
+                           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
                        (*self.scope, person.customer_id, person.name, person.alias, person.phone,
-                        command["occurred_at"], json.dumps(command)))
+                        command["occurred_at"], json.dumps(command), person.creation_id))
         return person
 
     def next_creation(self):
@@ -168,6 +169,15 @@ class CreditAccounts:
             db.execute("""UPDATE credit_account SET creation_retry=?
                           WHERE origin=? AND station=? AND customer_id=? AND creation IS NOT NULL""",
                        (time() + 30, *self.scope, command["operation_id"]))
+
+    def register_online(self, api, command):
+        # El alta en línea no pasa por la cola offline. Conservar también un resultado incierto.
+        with closing(self.drafts.connect()) as db, db:
+            archive(db, "create_customer", command, None)
+        identifier = api.create_customer(command)
+        with closing(self.drafts.connect()) as db, db:
+            archive(db, "create_customer", command, api.creation_received_at, identifier)
+        return identifier
 
     def register(self, api, command):
         try:
@@ -193,6 +203,8 @@ class CreditAccounts:
         local = command["operation_id"]
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            received = getattr(api, "creation_received_at", None)
+            archive(db, "create_customer", command, received if isinstance(received, str) else None, identifier)
             if not db.execute("""SELECT 1 FROM credit_account WHERE origin=? AND station=? AND customer_id=?
                                  AND creation IS NOT NULL""", (*self.scope, local)).fetchone():
                 return identifier

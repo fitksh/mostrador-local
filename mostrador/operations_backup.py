@@ -34,6 +34,11 @@ def remember_session(store, session):
         db.execute("""INSERT INTO operator_name VALUES (?, ?) ON CONFLICT(id)
                       DO UPDATE SET name=excluded.name WHERE name<>excluded.name""",
                    (str(info.operator_id), session.operator))
+        if info.active_cash_shift and info.cash_register_id:
+            shift = info.active_cash_shift
+            db.execute("INSERT OR IGNORE INTO recovery_shift VALUES (?, ?, ?, ?)",
+                       (str(shift.shift_id), str(info.cash_register_id), shift.business_date.isoformat(),
+                        shift.opened_at.isoformat()))
         if info.active_cash_shift and info.last_sale_seq is not None:
             db.execute("""INSERT INTO sequence_floor VALUES (?, ?, ?, 1)
                           ON CONFLICT(station_id, shift_id) DO UPDATE SET seq=max(seq,excluded.seq), checked=1
@@ -54,11 +59,11 @@ def sequences(db, station):
     """, (station,)))
 
 
-def verify(db):
+def verify(db, version=OPERATIONS_VERSION):
     db.execute("PRAGMA trusted_schema=OFF")
     if (db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
             or db.execute("PRAGMA foreign_key_check").fetchone()
-            or db.execute("PRAGMA user_version").fetchone()[0] != OPERATIONS_VERSION):
+            or db.execute("PRAGMA user_version").fetchone()[0] != version):
         raise ValueError
 
 

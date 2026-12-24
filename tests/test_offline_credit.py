@@ -22,6 +22,7 @@ from mostrador.drafts import DraftCart, DraftStore
 from mostrador.fiados import Account, FiadosClient, filter_accounts
 from mostrador.fiados_panel import FiadosWindow
 from mostrador.sale_sync import SaleOutbox
+from mostrador.recovery import export_plan
 from test_checkout import CONTEXT
 from test_credit_checkout import ORIGIN, ACCOUNT, ACCOUNT_JSON
 
@@ -103,6 +104,26 @@ class OfflineTests(unittest.TestCase):
         with closing(self.store.connect()) as db:
             self.assertEqual([json.loads(row[0])["customer_id"] for row in db.execute("SELECT snapshot FROM local_sale")],
                              [99, 99])
+
+        plan = export_plan(self.store, "2026-12-01T00:00:00-03:00")
+        self.assertCountEqual([item["kind"] for item in plan["operations"]],
+                              ["sale", "sale", "credit_payment", "create_customer"])
+        for item in plan["operations"]:
+            if item["kind"] == "create_customer":
+                self.assertEqual((item["command"]["operation_id"], item["customer_id"]), (person.customer_id, 99))
+            else:
+                self.assertEqual(item["customer"], dict(creation_id=person.customer_id, name="Nueva", phone="1192345678"))
+
+    def test_fiado_snapshot_keeps_original_identity_after_refresh(self):
+        original = replace(ACCOUNT, creation_id=str(uuid4()))
+        self.api.all_accounts.return_value = [original]
+        self.accounts.refresh(self.api)
+        self.sell(original)
+        self.api.all_accounts.return_value = [replace(original, name="Otra", creation_id=str(uuid4()))]
+        self.accounts.refresh(self.api)
+        item = export_plan(self.store, "2026-12-01T00:00:00-03:00")["operations"][0]
+        self.assertEqual(item["customer"]["creation_id"], original.creation_id)
+        self.assertEqual(item["customer"]["name"], original.name)
 
     def test_lost_receipt_does_not_double_balance(self):
         first = self.sell()

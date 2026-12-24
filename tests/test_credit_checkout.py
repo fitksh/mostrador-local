@@ -75,6 +75,18 @@ class CreditCheckoutTests(unittest.TestCase):
         with closing(self.store.connect()) as db:
             self.assertEqual(db.execute("SELECT state FROM sale_outbox").fetchall(), [("confirmed",)])
 
+    def test_rejected_sale_can_be_charged_again_with_the_same_order(self):
+        self.cart.add_open(1, "Prueba", "8000", "")
+        for person in (ACCOUNT, replace(ACCOUNT, name="Otra persona")):
+            CheckoutStore(self.store).confirm(
+                self.cart.order, CONTEXT, ZERO, "revision-prueba", displayed_attempts=[],
+                credit=(person.customer_id, Decimal("8000")),
+                stage=lambda db, row, order_id: self.credit.stage_sale(ORIGIN, db, row, order_id, person))
+            pending = self.credit.pending(self.cart.order.id)
+            self.credit._finish(pending, 0, None)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT name FROM recovery_person").fetchall(), [("Otra persona",)])
+
     def test_collection_preserves_command_and_never_creates_a_sale(self):
         pending = self.credit.stage_collection(ORIGIN, self.session, CONTEXT.shift_id, ACCOUNT, Decimal("5000"),
                                                ("debit", Decimal("500"), "ficticio"))

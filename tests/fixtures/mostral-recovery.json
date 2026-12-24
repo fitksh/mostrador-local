@@ -1,0 +1,218 @@
+[
+  {
+    "format": "mostral-recovery/1",
+    "cutoff": "2026-10-10T13:00:00.000000+00:00",
+    "shifts": {
+      "00000000-0000-4000-8000-000000000004": {
+        "cash_register_id": "00000000-0000-4000-8000-000000000005",
+        "business_date": "2026-10-10",
+        "opened_at": "2026-10-10T13:13:00.000000+00:00"
+      }
+    },
+    "operations": [
+      {
+        "kind": "create_customer",
+        "operation_id": "00000000-0000-4000-8000-000000000006",
+        "command": {
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "operation_id": "00000000-0000-4000-8000-000000000006",
+          "occurred_at": "2026-10-10T10:01:00-03:00",
+          "offline": true,
+          "name": "Ana Prueba",
+          "phone": "1199999999",
+          "alias": ""
+        },
+        "state": "confirmed",
+        "received_at": "2026-10-10T13:02:00.000000+00:00",
+        "customer_id": 1
+      },
+      {
+        "kind": "sale",
+        "operation_id": "00000000-0000-4000-8000-000000000007",
+        "command": {
+          "operation_id": "00000000-0000-4000-8000-000000000007",
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "occurred_at": "2026-10-10T10:10:00-03:00",
+          "station_sale_seq": 1,
+          "catalog_revision": "r",
+          "currency": "ARS",
+          "total": "700.00",
+          "lines": [
+            {
+              "description": "Ejemplo",
+              "amount": "700.00",
+              "kind": "open",
+              "category": "Varios"
+            }
+          ],
+          "payments": [
+            {
+              "method": "on_account",
+              "amount": "700.00"
+            }
+          ],
+          "customer_id": 1,
+          "offline": true
+        },
+        "state": "pending",
+        "customer": {
+          "creation_id": "00000000-0000-4000-8000-000000000006",
+          "name": "Ana Prueba",
+          "phone": "1199999999"
+        }
+      },
+      {
+        "kind": "credit_payment",
+        "operation_id": "00000000-0000-4000-8000-000000000008",
+        "command": {
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "operation_id": "00000000-0000-4000-8000-000000000008",
+          "occurred_at": "2026-10-10T10:11:00-03:00",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "customer_id": 1,
+          "amount": "200.00",
+          "payments": [
+            {
+              "method": "cash",
+              "amount": "200.00",
+              "tendered": "200.00",
+              "change": "0.00"
+            }
+          ]
+        },
+        "state": "confirmed",
+        "received_at": "2026-10-10T13:12:00.000000+00:00",
+        "customer": {
+          "creation_id": "00000000-0000-4000-8000-000000000006",
+          "name": "Ana Prueba",
+          "phone": "1199999999"
+        }
+      },
+      {
+        "kind": "sale",
+        "operation_id": "00000000-0000-4000-8000-000000000009",
+        "command": {
+          "operation_id": "00000000-0000-4000-8000-000000000009",
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "occurred_at": "2026-10-10T10:13:00-03:00",
+          "station_sale_seq": 2,
+          "catalog_revision": "r",
+          "currency": "ARS",
+          "total": "700.00",
+          "lines": [
+            {
+              "description": "Ejemplo",
+              "amount": "700.00",
+              "kind": "open",
+              "category": "Varios"
+            }
+          ],
+          "payments": [
+            {
+              "method": "cash",
+              "amount": "700.00",
+              "tendered": "700.00",
+              "change": "0.00"
+            }
+          ]
+        },
+        "state": "review"
+      },
+      {
+        "kind": "cash_movement",
+        "operation_id": "00000000-0000-4000-8000-000000000010",
+        "command": {
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "operation_id": "00000000-0000-4000-8000-000000000010",
+          "occurred_at": "2026-10-10T10:14:00-03:00",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "deposit",
+          "amount": "100.00",
+          "reason": "Fondo adicional"
+        },
+        "state": "confirmed",
+        "received_at": "2026-10-10T13:15:00.000000+00:00"
+      },
+      {
+        "kind": "supplier_payment",
+        "operation_id": "00000000-0000-4000-8000-000000000011",
+        "command": {
+          "station_id": "00000000-0000-4000-8000-000000000001",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "operation_id": "00000000-0000-4000-8000-000000000011",
+          "occurred_at": "2026-10-10T10:16:00-03:00",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "supplier_id": null,
+          "amount": "50.00",
+          "expense_type": "black",
+          "payment_method": "cash",
+          "receipt_number": "",
+          "description": "Gasto de prueba"
+        },
+        "state": "pending"
+      }
+    ],
+    "decisions": [],
+    "limitations": [
+      "Las bases anteriores a la versión 13 no conservan altas confirmadas, movimientos de caja, preparaciones, conteos, cierres ni correcciones de venta ya retirados de la cola.",
+      "El plan no reconstruye comprobantes fiscales ni acreditaciones o devoluciones externas."
+    ]
+  },
+  {
+    "format": "mostral-recovery/1",
+    "cutoff": "2026-10-10T13:00:00.000000+00:00",
+    "shifts": {
+      "00000000-0000-4000-8000-000000000004": {
+        "cash_register_id": "00000000-0000-4000-8000-000000000005",
+        "business_date": "2026-10-10",
+        "opened_at": "2026-10-10T13:05:00.000000+00:00"
+      }
+    },
+    "operations": [
+      {
+        "kind": "sale",
+        "operation_id": "00000000-0000-4000-8000-000000000012",
+        "command": {
+          "operation_id": "00000000-0000-4000-8000-000000000012",
+          "station_id": "00000000-0000-4000-8000-000000000002",
+          "operator_id": "00000000-0000-4000-8000-000000000003",
+          "shift_id": "00000000-0000-4000-8000-000000000004",
+          "occurred_at": "2026-10-10T10:05:00-03:00",
+          "station_sale_seq": 1,
+          "catalog_revision": "r",
+          "currency": "ARS",
+          "total": "700.00",
+          "lines": [
+            {
+              "description": "Ejemplo",
+              "amount": "700.00",
+              "kind": "open",
+              "category": "Varios"
+            }
+          ],
+          "payments": [
+            {
+              "method": "cash",
+              "amount": "700.00",
+              "tendered": "700.00",
+              "change": "0.00"
+            }
+          ]
+        },
+        "state": "pending"
+      }
+    ],
+    "decisions": [],
+    "limitations": [
+      "Las bases anteriores a la versión 13 no conservan altas confirmadas, movimientos de caja, preparaciones, conteos, cierres ni correcciones de venta ya retirados de la cola.",
+      "El plan no reconstruye comprobantes fiscales ni acreditaciones o devoluciones externas."
+    ]
+  }
+]

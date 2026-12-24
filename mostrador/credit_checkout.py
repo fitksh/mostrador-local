@@ -13,6 +13,7 @@ from mostrador.cart import CartError
 from mostrador.cash import require_unpaused
 from mostrador.checkout import ELECTRONIC_METHODS, SaleReceipt, ZERO, save_sale, whole_pesos
 from mostrador.credit_accounts import apply_confirmation
+from mostrador.recovery_log import remember_person
 from mostrador.fiados import CUSTOMERS, Account, FiadosClient
 from mostrador.sale_sync import NETWORK_DOWN, OPERATIONS_PATH, SALES_PATH, _receipt_time, _wire_sale, reconciled_sale
 
@@ -140,10 +141,11 @@ class CreditCheckout:
         """, (origin, command["station_id"], command["customer_id"])).fetchone():
             raise CartError("Hay una compra o un abono sin confirmar en esta cuenta. Revisá Envío de ventas.")
 
-    def stage_sale(self, origin, db, row, order_id):
+    def stage_sale(self, origin, db, row, order_id, account=None):
         operation_id, _, station, operator, shift, _, _, occurred, sequence, total, _, _, snapshot = row
         command = _wire_sale((operation_id, station, operator, shift, occurred, sequence, total, snapshot))
         self._check_account(db, origin, command)
+        remember_person(db, origin, command, account)
         db.execute("""
             INSERT INTO credit_operation (operation_id, kind, origin, order_id, command, sale_row)
             VALUES (?, 'sale', ?, ?, ?, ?)
@@ -166,6 +168,12 @@ class CreditCheckout:
             db.execute("BEGIN IMMEDIATE")
             require_unpaused(db, session.info.station_id, shift_id)
             self._check_account(db, origin, command)
+            remember_person(db, origin, command, account)
+            active = getattr(session.info, "active_cash_shift", None)
+            register = getattr(session.info, "cash_register_id", None)
+            if active and register and str(active.shift_id) == str(shift_id):
+                db.execute("INSERT OR IGNORE INTO recovery_shift VALUES (?, ?, ?, ?)",
+                           (str(shift_id), str(register), active.business_date.isoformat(), active.opened_at.isoformat()))
             db.execute("""
                 INSERT INTO credit_operation (operation_id, kind, origin, command)
                 VALUES (?, 'credit_payment', ?, ?)

@@ -477,7 +477,9 @@ class FiadosWindow(tk.Toplevel):
             else:
                 self.notice.configure(text=f"{problem.value} Alta sin confirmar. Usá Reintentar alta al recuperar el acceso.")
 
-        self.run(lambda api: api.create_customer(command), created, rejected)
+        from mostrador.credit_accounts import CreditAccounts
+        accounts = CreditAccounts(self.panel.outbox.drafts, self.pending_origin, self.panel.online_session)
+        self.run(lambda api: accounts.register_online(api, command), created, rejected)
 
     def clear_people(self):
         self.accounts = {}

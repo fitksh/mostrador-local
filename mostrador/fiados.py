@@ -35,6 +35,7 @@ class Account:
     alias: str
     phone: str | None
     balance: int
+    creation_id: str | None = None
 
     @classmethod
     def parse(cls, value):
@@ -43,7 +44,7 @@ class Account:
                 or (phone is not None and not re.fullmatch(r"[1-9][0-9]{9}", phone))
                 or not re.fullmatch(r"(0|[1-9][0-9]*)\.00", balance)):
             raise ValueError
-        return cls(_identifier(value["customer_id"]), name, alias, phone, int(balance[:-3]))
+        return cls(_identifier(value["customer_id"]), name, alias, phone, int(balance[:-3]), value.get("creation_id"))
 
 
 def _fold(text):
@@ -129,6 +130,7 @@ class FiadosClient:
         try:
             if receipt["operation_id"] != command["operation_id"] or receipt["operation_type"] != "create_customer":
                 raise ValueError
+            self.creation_received_at = receipt.get("received_at")
             return _identifier(receipt["resource_id"])
         except (KeyError, TypeError, ValueError):
             raise ArcaError(ArcaProblem.RESPONSE) from None

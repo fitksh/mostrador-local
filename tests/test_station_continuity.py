@@ -95,6 +95,26 @@ class Continuity(unittest.TestCase):
         self.sell()
         self.assertEqual(CashStore(self.store).progress(CONTEXT.station_id, CONTEXT.shift_id).last_sale_seq, 42)
 
+    def test_restore_previous_version_before_recovery_history(self):
+        sale = self.sell()
+        source = self.path.with_suffix(".mostral")
+        header, compressed = snapshot(self.store, self.station).split(b"\n", 1)
+        raw = self.path.with_suffix(".old")
+        raw.write_bytes(gzip.decompress(compressed))
+        with closing(sqlite3.connect(raw)) as db, db:
+            db.execute("DROP TABLE recovery_command")
+            db.execute("DROP TABLE recovery_person")
+            db.execute("DROP TABLE recovery_shift")
+            db.execute("ALTER TABLE credit_account DROP COLUMN creation_id")
+            db.execute("PRAGMA user_version=12")
+        compressed = gzip.compress(raw.read_bytes())
+        header = dict(json.loads(header), version=12, gzip_sha256=sha256(compressed).hexdigest())
+        source.write_bytes(json.dumps(header).encode() + b"\n" + compressed)
+        replace_operations(self.path, source, self.station)
+        with closing(DraftStore(self.path).connect()) as db:
+            self.assertEqual(db.execute("SELECT operation_id FROM local_sale").fetchone(), (sale.operation_id,))
+            self.assertEqual(db.execute("SELECT count(*) FROM recovery_command").fetchone(), (0,))
+
     def test_wrong_station_bad_schema_or_hash_leaves_file_intact(self):
         self.sell()
         before = self.path.read_bytes()

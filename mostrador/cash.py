@@ -176,13 +176,17 @@ class CashStore:
                        (station_id, origin, action, json.dumps(command)))
         return CashOperation(origin, action, command, new_pause)
 
-    def finish(self, operation, *, confirmed, unsent=False):
+    def finish(self, operation, *, confirmed, unsent=False, received_at=None):
         command = operation.command
         station_id = command["station_id"]
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._pending(db, station_id) != operation:
                 raise CartError("Cambió la operación de caja guardada. Volvé a consultarla.")
+            if confirmed:
+                from mostrador.recovery_log import archive
+                kind = "cash_checkpoint" if operation.kind == "cancel" else operation.kind
+                archive(db, kind, command, received_at)
             db.execute("DELETE FROM cash_operation WHERE station_id = ?", (station_id,))
             if (confirmed and operation.kind == "cancel") or (unsent and operation.new_pause):
                 db.execute("DELETE FROM cash_pause WHERE station_id = ? AND shift_id = ?",
@@ -248,7 +252,7 @@ class CashClient:
             _timestamp(receipt["received_at"])
         except (KeyError, TypeError, AttributeError, ValueError):
             raise ArcaError(ArcaProblem.RESPONSE) from None
-        store.finish(operation, confirmed=True)
+        store.finish(operation, confirmed=True, received_at=receipt["received_at"])
         return resource_id
 
 

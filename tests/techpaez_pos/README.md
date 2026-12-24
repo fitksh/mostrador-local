@@ -96,12 +96,16 @@ Todo se retira al final.
      ```sh
      docker compose exec -T arca python -m app.manage_mostral_pos import-recovery /dev/stdin        --by "Nombre de quien autoriza" --note "Copia del 9/12 03:00" --opening-cash TURNO=IMPORTE < plan.json
      ```
-     `--opening-cash` hace falta sólo para los turnos que no están en la copia; el comando los lista si faltan.
+     El comando ensaya por defecto. Agregá `--apply` para guardar y revisá el
+     JSON incluso si devuelve código 2. Repetí ambos planes para conciliar
+     dependencias. Declarar el fondo sólo es necesario si tampoco queda el
+     comando de apertura. Las ventas en revisión y las cuentas sin identidad
+     comprobable se informan para decisión. No reconectes esas colas todavía.
   3. ARCA aplica cada operación con la identidad y la hora originales, sin exigir una sesión que la cubra, y guarda en `pos_recovery_imports` quién la importó, cuándo, el motivo y la hora de la copia.
-  4. La netbook vuelve a sincronizar con su sesión nueva: recibe el recibo importado de cada pendiente.
+  4. Una vez conciliadas todas las decisiones, la netbook vuelve a sincronizar con su sesión nueva: recibe el recibo importado de cada pendiente.
 
   Repetir la importación no duplica nada, y una operación con el mismo ID y otros datos se rechaza (comprobado).
-  `build_plan`, `missing_shifts` y `replay` siguen sirviendo para revisar y para el caso simple (turno y sesión anteriores a la copia).
+  `build_plan` es el listado histórico de ventas y abonos confirmados. Usá `export_plan` para la recuperación completa.
 - **Operaciones de caja.** Apertura, movimientos, arqueos y cierre no quedan guardados en la netbook después de confirmarse. Un turno abierto después de la copia se reabre con su mismo ID, una hora que cubre su primera venta y el fondo que declare la persona responsable. Los movimientos, arqueos y el cierre se vuelven a registrar a mano.
 
 ### Resultado medido

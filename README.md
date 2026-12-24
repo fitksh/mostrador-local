@@ -293,3 +293,21 @@ con el comercio. Si autorizó el cambio, elegí **Aceptar baja autorizada**.
 Mostral vuelve a descargar y comprueba ambas revisiones completas. Si cambió el contenido,
 la autorización ya no sirve. Cada puesto revisa por separado. Al importar un JSON de venta
 la misma revisión se abre directamente y se vuelve a leer el archivo antes de aplicarlo.
+
+### Si ArcaDyS volvió a una copia anterior
+
+Mantené los dos puestos sin sincronizar y conservá ambas bases. Con Mostral
+cerrado, desde el código del puesto ejecutá el exportador con la ruta real de
+la base operativa y la hora de inicio de la copia central. Por ejemplo
+
+```powershell
+python -m mostrador.recovery "datos\operativa.sqlite3" "2026-12-24T03:00:00-03:00" "puesto1.json"
+```
+
+Usá un archivo nuevo por puesto. El comando lee la base original y trabaja sobre
+una copia temporal. El JSON contiene datos personales. Entregalo en privado a
+quien administra ArcaDyS para ensayar `import-recovery` (0058) y revisar las
+decisiones antes de aplicar. Si el servidor anterior no informaba el UUID de
+alta, la cuenta puede necesitar verificación manual. Una copia comprimida del
+puesto se restaura primero con el recuperador de Mostral. El plan no contiene
+operaciones posteriores a esa copia que ya no estén en ningún puesto.

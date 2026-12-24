@@ -7,7 +7,7 @@ x-arca: &arca
     - "${RPI23_ARCA_SOURCE}/app:/app/app:ro"
     - "${RPI23_ARCA_SOURCE}/contracts:/app/contracts:ro"
     - "${RPI23_ARCA_SOURCE}/migrations:/app/migrations:ro"
-  ports: ["127.0.0.1:18836:8000"]
+  ports: ["127.0.0.1:18846:8000"]
   networks: [fixture]
 x-arca-env: &arca-env
   ENV: test
@@ -29,7 +29,7 @@ x-pg-env: &pg-env
 x-dys-env: &dys-env
   DJANGO_SECRET_KEY: comercio-ficticio-rpi23
   DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost
-  PUBLIC_BASE_URL: http://127.0.0.1:18837
+  PUBLIC_BASE_URL: http://127.0.0.1:18847
   ORDER_ALLOW_LOCAL_URLS: "1"
   POSTGRES_DB: qa
   POSTGRES_USER: qa

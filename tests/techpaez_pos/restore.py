@@ -2,7 +2,7 @@
 
 Ejecutar desde la raíz de Mostral:
     python -X utf8 -m tests.techpaez_pos.restore
-Variables: RPI23_ARCA_SOURCE (ARCA con migración 0038 o posterior, ARCA-71) y RPI23_DYS_SOURCE.
+Variables: RPI23_ARCA_SOURCE (ARCA con migración 0058 o posterior, ARCA-99) y RPI23_DYS_SOURCE.
 Todo es ficticio y descartable; al terminar se retira el proyecto Compose y sus volúmenes.
 """
 
@@ -28,12 +28,13 @@ from mostrador.arca import ArcaClient, ArcaError, Station  # noqa: E402
 from mostrador.cash import CASH_SHIFTS  # noqa: E402
 from mostrador.checkout import save_sale  # noqa: E402
 from mostrador.drafts import DraftStore  # noqa: E402
-from mostrador.fiados import CUSTOMERS  # noqa: E402
+from mostrador.fiados import CUSTOMERS, FiadosClient  # noqa: E402
+from mostrador.recovery_log import remember_person  # noqa: E402
 from mostrador.sale_sync import SaleOutbox, _deliver  # noqa: E402
 
 PROJECT = ["docker", "compose", "--env-file", "NUL", "-p", "mostral-rpi23-qa",
            "-f", "tests/techpaez_pos/compose.restore.yml"]
-ORIGIN = "https://127.0.0.1:18836"
+ORIGIN = "https://127.0.0.1:18846"
 WORK = ROOT / ".local" / "rpi-23"
 FAILED = []
 
@@ -69,7 +70,7 @@ def psql(service, sql):
 def wait_health(seconds=60):
     for _ in range(seconds):
         try:
-            with closing(http.client.HTTPConnection("127.0.0.1", 18836, timeout=2)) as connection:
+            with closing(http.client.HTTPConnection("127.0.0.1", 18846, timeout=2)) as connection:
                 connection.request("GET", "/health")
                 if json.loads(connection.getresponse().read()).get("status") == "ok":
                     return
@@ -173,6 +174,9 @@ class Netbook:
                str(self.info.cash_register_id), self.business_dates[shift_id], now().isoformat(), self.seq, total,
                "0.00" if customer_id else total, "0.00", json.dumps(snapshot))
         with closing(self.drafts.connect()) as db, db:
+            if customer_id:
+                remember_person(db, ORIGIN, dict(operation_id=operation_id),
+                                FiadosClient(self.client, self.session).account(customer_id))
             save_sale(db, row)
             db.execute("INSERT INTO sale_outbox (operation_id, state) VALUES (?, 'pending')", (operation_id,))
         return operation_id
@@ -193,6 +197,7 @@ class Netbook:
                        payments=[{"method": "cash", "amount": f"{amount:.2f}", "tendered": f"{amount:.2f}",
                                   "change": "0.00"}])
         with closing(self.drafts.connect()) as db, db:
+            remember_person(db, ORIGIN, command, FiadosClient(self.client, self.session).account(customer_id))
             db.execute("INSERT INTO credit_operation (operation_id, kind, origin, command) "
                        "VALUES (?, 'credit_payment', ?, ?)", (operation_id, ORIGIN, json.dumps(command)))
         receipt = self.client.request("POST", f"{CUSTOMERS}/{customer_id}/payments", (201, 200), body=command,
@@ -334,12 +339,16 @@ def main():
         except ArcaError as error:
             check("Venta de un turno faltante no se acepta sin reabrirlo", error.status in (404, 409, 422),
                   f"HTTP {error.status} {error.code}")
+        operations_before = int(psql("arca-db-nueva", "SELECT count(*) FROM pos_operations"))
         try:
             recovery.replay(cristi.client, cristi.session.token, plans["Cristi"])
-            check("Reenvío con una sesión iniciada después de las ventas rechazado", False)
-        except ArcaError as error:
-            check("Reenvío con una sesión iniciada después de las ventas rechazado",
-                  (error.status, error.code) == (409, "reconciliation_required"), f"HTTP {error.status} {error.code}")
+            check("Reenvío directo rechazado (sesión nueva o Fiados)", False)
+        except (ArcaError, ValueError) as error:
+            check("Reenvío directo rechazado (sesión nueva o Fiados)",
+                  isinstance(error, ValueError) or error.code == "reconciliation_required", str(error))
+        # ARCA admite dos minutos de diferencia de reloj: si el ensayo es más rápido, la venta en efectivo
+        # anterior al fiado puede entrar por la API. El importador la tiene que informar como presente.
+        direct = int(psql("arca-db-nueva", "SELECT count(*) FROM pos_operations")) - operations_before
 
         # ARCA-71: cada netbook exporta su plan y una persona lo importa en la consola del servidor, con la
         # identidad y la hora originales. El turno que falta se reabre con el fondo que ella declara.
@@ -348,25 +357,26 @@ def main():
             target = f"/tmp/recuperacion-{box.name.lower()}.json"
             compose("exec", "-T", "arca-nueva", "sh", "-c", f"cat > {target}", input_text=plan)
             args = [f"--opening-cash={item}" for item in opening_cash]
-            return compose("exec", "-T", "arca-nueva", "python", "-m", "app.manage_mostral_pos", "import-recovery",
+            return json.loads(compose("exec", "-T", "arca-nueva", "python", "-m", "app.manage_mostral_pos", "import-recovery",
                            target, "--by", "Encargada QA RPI-23", "--note", "Copia restaurada en el ensayo ARCA-71",
-                           *args).strip()
+                           "--apply", *args))
 
         failed = subprocess.run([*PROJECT, "--profile", "restaurado", "exec", "-T", "arca-nueva", "sh", "-c",
                                  "python -m app.manage_mostral_pos import-recovery /dev/stdin --by QA --note prueba"],
                                 cwd=ROOT, input=json.dumps(recovery.export_plan(netbook2.drafts, cutoff)),
                                 capture_output=True, text=True, encoding="utf-8")
         check("Importación sin fondo declarado para el turno faltante rechazada",
-              failed.returncode == 1 and shift2 in failed.stderr, failed.stderr.strip()[-200:])
+              failed.returncode == 2 and shift2 in failed.stdout and json.loads(failed.stdout)["dry_run"],
+              failed.stderr.strip()[-200:])
         imports = {"Netbook2": import_recovery(netbook2, f"{shift2}=500"),
                    "Cristi": import_recovery(cristi), "Kirchner": import_recovery(kirchner)}
         for name, output in imports.items():
             print(f"Importación {name}:", output, flush=True)
-        check("Importación con sesiones nuevas: turno reabierto, ventas, abono y pendientes", imports == {
-            "Netbook2": "Recuperación: 1 turnos reabiertos, 2 operaciones importadas, 0 ya estaban en ARCA.",
-            "Cristi": "Recuperación: 0 turnos reabiertos, 4 operaciones importadas, 0 ya estaban en ARCA.",
-            "Kirchner": "Recuperación: 0 turnos reabiertos, 2 operaciones importadas, 0 ya estaban en ARCA."},
-              str(imports))
+        check("Importación con sesiones nuevas: turno reabierto, ventas, abono y pendientes",
+              {key: (out["shifts_reopened"], out["imported"] + out["present"]) for key, out in imports.items()}
+              == {"Netbook2": (1, 2), "Cristi": (0, 4), "Kirchner": (0, 2)}
+              and direct == imports["Cristi"]["present"] <= 1
+              and not any(out["decisions"] for out in imports.values()), str(imports))
         resent = {box.name: box.sync() for box in boxes}
         check("La cola normal recibe el recibo importado de las pendientes",
               resent == {"Cristi": 1, "Kirchner": 1, "Netbook2": 0}, str(resent))
@@ -375,8 +385,8 @@ def main():
         # 10. Repetir todo no duplica nada.
         again = {"Cristi": import_recovery(cristi), "Kirchner": import_recovery(kirchner),
                  "Netbook2": import_recovery(netbook2)}
-        check("Segunda importación sin operaciones nuevas", all(" 0 operaciones importadas" in out
-              and " 0 turnos" in out for out in again.values()), str(again))
+        check("Segunda importación sin operaciones nuevas", all(out["imported"] == out["shifts_reopened"] == 0
+              and not out["decisions"] for out in again.values()), str(again))
         replayed = {box.name: recovery.replay(box.client, box.session.token, plans[box.name]) for box in boxes}
         check("Reenvío por la API con sesión nueva: todo presente, sin envíos",
               all(r["restored"] == 0 for r in replayed.values()), str(replayed))
@@ -396,7 +406,7 @@ def main():
                                     f"WHERE c.id = '{shift2}'") == "t")
         audit = psql("arca-db-nueva", "SELECT kind || ':' || count(*) FROM pos_recovery_imports "
                      "WHERE imported_by = 'Encargada QA RPI-23' GROUP BY kind ORDER BY kind")
-        check("Auditoría de cada importación", audit.split() == ["credit_payment:1", "open_shift:1", "sale:7"], audit)
+        check("Auditoría de cada importación", audit.split() == ["credit_payment:1", "open_shift:1", f"sale:{7 - direct}"], audit)
         check("Las dos ventas pendientes quedaron en ARCA",
               psql("arca-db-nueva", f"SELECT count(*) FROM pos_sales WHERE id IN "
                                     f"('{pending_cristi}', '{pending_kirchner}')") == "2")

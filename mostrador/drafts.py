@@ -22,7 +22,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 12
+OPERATIONS_VERSION = 13
 
 
 class DraftError(CartError):
@@ -101,6 +101,9 @@ class DraftStore:
                     PRIMARY KEY(station_id, shift_id))""")
                 db.execute("""CREATE TABLE IF NOT EXISTS recovery (
                     id INTEGER PRIMARY KEY CHECK(id=1), station_id TEXT)""")
+            if version < 13:
+                from mostrador.recovery_log import migrate_log
+                migrate_log(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
             if guarded:
                 db.execute("SELECT id, revision FROM draft_order LIMIT 0")

@@ -240,7 +240,7 @@ class CorrectionStore:
                        (str(info.station_id), origin, json.dumps(command)))
         return PendingCorrection(origin, command, None)
 
-    def update(self, operation, *, remove=False, rejection=None, resend=False):
+    def update(self, operation, *, remove=False, rejection=None, resend=False, received_at=None):
         station = operation.command["station_id"]
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -248,6 +248,9 @@ class CorrectionStore:
                 raise CartError("Cambió el ajuste guardado. Volvé a consultarlo.")
             if resend:
                 require_unpaused(db, station, operation.command["shift_id"])
+            if received_at:
+                from mostrador.recovery_log import archive
+                archive(db, "sale_correction", operation.command, received_at)
             if remove:
                 db.execute("DELETE FROM sale_correction_pending WHERE station_id = ?", (station,))
             else:
@@ -334,5 +337,5 @@ class HistoryClient:
             _timestamp(receipt["received_at"])
         except (KeyError, AttributeError, TypeError, ValueError):
             raise ArcaError(ArcaProblem.RESPONSE) from None
-        store.update(operation, remove=True)
+        store.update(operation, remove=True, received_at=receipt["received_at"])
         return operation.id

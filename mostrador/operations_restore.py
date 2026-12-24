@@ -36,7 +36,7 @@ def _unpack(source, candidate, station):
     with source.open("rb") as stream:
         header = json.loads(stream.readline(512 * 1024))
         data = stream.read(MAX_SIZE + 1)
-    if (not station or header["station_id"] != station or header["version"] != OPERATIONS_VERSION
+    if (not station or header["station_id"] != station or header["version"] not in (12, OPERATIONS_VERSION)
             or len(data) > MAX_SIZE or sha256(data).hexdigest() != header["gzip_sha256"]):
         raise ValueError
     with gzip.GzipFile(fileobj=BytesIO(data)) as stream, candidate.open("xb") as output:
@@ -46,8 +46,13 @@ def _unpack(source, candidate, station):
             output.write(block)
     reference = DraftStore(candidate.with_name("reference.db"))
     with closing(reference.connect()) as clean, closing(sqlite3.connect(candidate)) as db, db:
-        verify(db)
-        if (_schema(db) != _schema(clean)
+        verify(db, header["version"])
+        expected = _schema(clean)
+        if header["version"] == 12:
+            del expected["table", "recovery_shift"]
+            del expected["table", "recovery_command"], expected["table", "recovery_person"]
+            expected["table", "credit_account"].remove(("creation_id", "TEXT", 0))
+        if (_schema(db) != expected
                 or db.execute("SELECT id FROM backup_station").fetchall() != [(station,)]
                 or db.execute("SELECT 1 FROM local_sale WHERE station_id<>? LIMIT 1", (station,)).fetchone()
                 or sequences(db, station) != header["sequences"]):
