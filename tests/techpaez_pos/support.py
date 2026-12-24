@@ -197,7 +197,7 @@ def proxy(tls, port, *, dys=False):
                 with origin.getresponse() as response:
                     status, data = response.status, response.read()
                     forwarded = {name: response.getheader(name) for name in ("Content-Type", "ETag")}
-            body = json.loads(payload) if payload and "/session" not in self.path else None
+            body = json.loads(payload) if payload and not any(part in self.path for part in ("/session", "/backups")) else None
             self.server.events.append((self.command, self.path, status, body))
             if self.server.lose == self.path and self.command in ("POST", "PUT") and status in (200, 201):
                 self.server.lose = None

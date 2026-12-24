@@ -224,24 +224,24 @@ class Circuit:
             assert money(200) in dialog.change_label.cget("text")
             self.links["Cristi"].lose = SALES_PATH
             dialog.confirm_button.invoke()
-            wait(root, lambda: not dialog.verifying)
-            assert "Resultado sin confirmar" in dialog.error.get(), dialog.error.get()
+            wait(root, lambda: not dialog.winfo_exists() or not dialog.verifying)
 
-        modal(cart, CheckoutDialog, cart.checkout_button.invoke, pay)
-        pending = app.arca.credit_checkout.pending(cart.cart.order.id)
+        order = cart.cart.order.id
+        with patch("tkinter.messagebox.showwarning") as warning:
+            modal(cart, CheckoutDialog, cart.checkout_button.invoke, pay)
+        assert "No vuelvas a cobrarlo" in warning.call_args.args[1]
+        assert cart.cart.order is None or cart.cart.order.id != order, "El fiado sin confirmar sigue en el carrito"
+        pending = app.arca.credit_checkout.pending(order)
         assert pending and self.links["Cristi"].lose is None
         self.ids["mixed"] = pending.id
 
     def recover_mixed(self, root, app):
         cart = self.cart(app)
 
-        def recover(dialog):
-            assert dialog.credit_pending.id == self.ids["mixed"]
-            dialog.confirm_button.invoke()
-            wait(root, lambda: not dialog.winfo_exists() or not dialog.verifying)
-            assert dialog.result.operation_id == self.ids["mixed"]
-
-        modal(cart, CheckoutDialog, cart.checkout_button.invoke, recover)
+        # El pedido quedó apartado: la cola lo consulta por ID sin intervención.
+        wait(root, lambda: (queue_record(app.arca, self.ids["mixed"]) or [""])[0] == "confirmed", seconds=30)
+        pending_job(root, app.arca)
+        assert not cart.cart.store.paused()
         assert cart.cart.order is None
         assert queue_record(app.arca, self.ids["mixed"])[0] == "confirmed"
         assert [status for method, route, status, _ in self.links["Cristi"].events
