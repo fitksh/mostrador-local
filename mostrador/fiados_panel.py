@@ -258,7 +258,7 @@ class FiadosWindow(tk.Toplevel):
             info = self.panel.credit_notice or f"Conectado a ARCA · {online.operator}"
         if read and self.reviews:
             identifier, reason = self.reviews[0]
-            info += f" · Para revisar ({len(self.reviews)}) · {identifier[:8]} · {reason}"
+            info += f" · Para revisar ({len(self.reviews)}) · {identifier} · {reason}"
         self.access.configure(text=info)
         for control, enabled in (
             (self.entry, read), (self.open_button, read and self.people.selection() and not self.loading),
@@ -275,7 +275,11 @@ class FiadosWindow(tk.Toplevel):
         else:
             checkout = self.panel.credit_checkout
             try:
-                self.pending_collection = checkout.pending() if checkout else None
+                self.pending_collection = None
+                if checkout and current and self.panel.client and read:
+                    self.pending_collection = checkout.pending(
+                        customer_id=self.customer_id, origin=self.panel.client.station.origin,
+                        station_id=str(current.info.station_id))
             except sqlite3.Error:
                 checkout = None
                 self.pending_collection = None

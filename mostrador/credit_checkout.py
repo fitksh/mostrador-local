@@ -56,6 +56,7 @@ class PendingCredit:
     command: dict
     attempts: int
     retry_at: float
+    lookup_only: bool = False
 
     @property
     def id(self):
@@ -96,30 +97,53 @@ class CreditCheckout:
     def __init__(self, drafts):
         self.drafts = drafts
 
-    def pending(self, order_id=None):
+    def pending(self, order_id=None, *, customer_id=None, origin=None, station_id=None):
         with closing(self.drafts.connect()) as db:
             row = db.execute("""
-                SELECT kind, origin, command, attempts, retry_at FROM credit_operation
+                SELECT kind, origin, command, attempts, retry_at, lookup_only FROM credit_operation
                 WHERE received_at IS NULL AND (
                     (kind='sale' AND (order_id=?1 OR replace(operation_id, '-', '')=?1)) OR
-                    (?1 IS NULL AND kind='credit_payment' AND json_extract(command, '$.offline') IS NOT 1))
-            """, (order_id,)).fetchone()
+                    (?1 IS NULL AND kind='credit_payment' AND json_extract(command, '$.offline') IS NOT 1
+                     AND (?2 IS NULL OR json_extract(command, '$.customer_id')=?2)
+                     AND (?3 IS NULL OR origin=?3) AND (?4 IS NULL OR json_extract(command, '$.station_id')=?4)))
+                ORDER BY rowid LIMIT 1
+            """, (order_id, customer_id, origin, station_id)).fetchone()
         return PendingCredit(*row[:2], json.loads(row[2]), *row[3:]) if row else None
 
     def next_offline(self, origin, session):
+        # El primer movimiento pendiente de cada cuenta mantiene el orden,
+        # incluso si lo tiene que consultar otro operador o está en revisión.
+        permissions = session.info.permissions
         with closing(self.drafts.connect()) as db:
             row = db.execute("""
-                SELECT kind, origin, command, attempts, retry_at FROM credit_operation
-                WHERE origin=? AND json_extract(command, '$.station_id')=?
-                  AND json_extract(command, '$.operator_id')=? AND json_extract(command, '$.offline')=1
-                  AND json_type(command, '$.customer_id')='integer' AND received_at IS NULL AND review IS NULL
-                ORDER BY rowid LIMIT 1
-            """, (origin, str(session.info.station_id), str(session.info.operator_id))).fetchone()
-        return PendingCredit(*row[:2], json.loads(row[2]), *row[3:]) if row and row[4] <= time() else None
+                SELECT kind, origin, command, attempts, retry_at, lookup_only FROM credit_operation
+                WHERE rowid IN (
+                    SELECT MIN(rowid) FROM credit_operation
+                    WHERE origin=? AND json_extract(command, '$.station_id')=? AND received_at IS NULL
+                    GROUP BY json_extract(command, '$.customer_id')
+                )
+                  AND json_extract(command, '$.operator_id')=? AND retry_at <= ?
+                  AND json_type(command, '$.customer_id')='integer' AND (review IS NULL OR lookup_only)
+                  AND ((kind='sale' AND ?) OR (kind='credit_payment' AND ?))
+                  AND (json_extract(command, '$.offline')=1 OR
+                       order_id IN (SELECT id FROM draft_order WHERE state='paused'))
+                ORDER BY retry_at, rowid LIMIT 1
+            """, (origin, str(session.info.station_id), str(session.info.operator_id), time(),
+                  SELL_ON_ACCOUNT in permissions and "sell" in permissions, COLLECT_CREDIT in permissions)).fetchone()
+        return PendingCredit(*row[:2], json.loads(row[2]), *row[3:]) if row else None
+
+    @staticmethod
+    def _check_account(db, origin, command):
+        if not command.get("offline") and db.execute("""
+            SELECT 1 FROM credit_operation WHERE origin=? AND received_at IS NULL
+              AND json_extract(command, '$.station_id')=? AND json_extract(command, '$.customer_id')=?
+        """, (origin, command["station_id"], command["customer_id"])).fetchone():
+            raise CartError("Hay una compra o un abono sin confirmar en esta cuenta. Revisá Envío de ventas.")
 
     def stage_sale(self, origin, db, row, order_id):
         operation_id, _, station, operator, shift, _, _, occurred, sequence, total, _, _, snapshot = row
         command = _wire_sale((operation_id, station, operator, shift, occurred, sequence, total, snapshot))
+        self._check_account(db, origin, command)
         db.execute("""
             INSERT INTO credit_operation (operation_id, kind, origin, order_id, command, sale_row)
             VALUES (?, 'sale', ?, ?, ?, ?)
@@ -141,11 +165,7 @@ class CreditCheckout:
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             require_unpaused(db, session.info.station_id, shift_id)
-            if db.execute("""
-                SELECT 1 FROM credit_operation WHERE kind = 'credit_payment' AND received_at IS NULL
-                AND json_extract(command, '$.offline') IS NOT 1
-            """).fetchone():
-                raise CartError("Hay un abono sin confirmar. Consultá su resultado antes de cobrar otro.")
+            self._check_account(db, origin, command)
             db.execute("""
                 INSERT INTO credit_operation (operation_id, kind, origin, command)
                 VALUES (?, 'credit_payment', ?, ?)
@@ -184,6 +204,24 @@ class CreditCheckout:
                 db.execute("DELETE FROM credit_operation WHERE operation_id = ?", (pending.id,))
             return None
 
+    def _review(self, pending, attempt, reason, *, lookup=False):
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("""UPDATE credit_operation SET review=?, lookup_only=?, retry_at=?
+                          WHERE operation_id=? AND attempts=? AND received_at IS NULL""",
+                       (reason, lookup, time() + 30, pending.id, attempt))
+        return CreditResult("review", f"{pending.id} · {reason}")
+
+    def _lookup_error(self, pending, error):
+        if error.code == "operation_id_conflict":
+            return self._review(pending, pending.attempts, "ARCA tiene otro contenido para este ID.")
+        if error.status == 403 or error.problem is ArcaProblem.FORBIDDEN:
+            return self._review(pending, pending.attempts, "Falta permiso para consultar la operación.")
+        with closing(self.drafts.connect()) as db, db:
+            db.execute("""UPDATE credit_operation SET retry_at=MAX(retry_at, ?)
+                          WHERE operation_id=? AND attempts=? AND received_at IS NULL""",
+                       (time() + 30, pending.id, pending.attempts))
+        return self._uncertain(pending, error)
+
     def deliver(self, transport, session, pending):
         if (pending.origin, pending.command["station_id"], pending.command["operator_id"]) != (
             transport.station.origin, str(session.info.station_id), str(session.info.operator_id)
@@ -195,14 +233,14 @@ class CreditCheckout:
             try:
                 receipt = transport.request("GET", f"{OPERATIONS_PATH}/{pending.id}", 200, **options)
             except ArcaError as error:
-                if (error.status, error.code) != (404, "not_found"):
-                    return self._uncertain(pending, error)
+                if pending.lookup_only or (error.status, error.code) != (404, "not_found"):
+                    return self._lookup_error(pending, error)
             else:
                 try:
                     received_at = (reconciled_sale(transport, pending.command, receipt, options)
                                    if pending.kind == "sale" else _receipt_time(receipt, pending.id, pending.kind))
                 except ArcaError as error:
-                    return self._uncertain(pending, error)
+                    return self._lookup_error(pending, error)
                 return self._confirmed(api, pending, pending.attempts, received_at)
         now = time()
         if pending.retry_at > now:
@@ -213,8 +251,13 @@ class CreditCheckout:
         with closing(self.drafts.connect()) as db, db:
             claimed = db.execute("""
                 UPDATE credit_operation SET attempts = ?, retry_at = ?
-                WHERE operation_id = ? AND attempts = ? AND received_at IS NULL
-            """, (attempt, now + delay, pending.id, pending.attempts)).rowcount
+                WHERE operation_id = ? AND attempts = ? AND received_at IS NULL AND review IS NULL
+                  AND rowid = (
+                      SELECT MIN(rowid) FROM credit_operation WHERE origin=? AND received_at IS NULL
+                        AND json_extract(command, '$.station_id')=? AND json_extract(command, '$.customer_id')=?
+                  )
+            """, (attempt, now + delay, pending.id, pending.attempts, pending.origin,
+                  pending.command["station_id"], pending.customer_id)).rowcount
         if not claimed:
             raise CartError("La operación cambió. Volvé a consultar su resultado.")
         path = SALES_PATH if pending.kind == "sale" else f"{CUSTOMERS}/{pending.customer_id}/payments"
@@ -222,12 +265,18 @@ class CreditCheckout:
             receipt = transport.request("POST", path, (201, 200), body=pending.command, **options)
             received_at = _receipt_time(receipt, pending.id, pending.kind)
         except ArcaError as error:
-            if (error.status in (404, 409, 422) and error.code in REJECTIONS):
-                if pending.command.get("offline"):
-                    with closing(self.drafts.connect()) as db, db:
-                        db.execute("""UPDATE credit_operation SET review=? WHERE operation_id=?
-                                      AND attempts=? AND received_at IS NULL""", (REJECTIONS[error.code], pending.id, attempt))
-                    return CreditResult("review", REJECTIONS[error.code])
+            if error.code == "operation_id_conflict":
+                return self._review(pending, attempt, "ARCA tiene otro contenido para este ID.")
+            if error.status == 403 or error.problem is ArcaProblem.FORBIDDEN:
+                return self._review(pending, attempt, "Falta permiso para enviar la operación.")
+            if error.status in (404, 409, 422) and error.code in REJECTIONS:
+                if error.code == "reconciliation_required" and pending.kind == "sale":
+                    return self._review(pending, attempt, REJECTIONS[error.code], lookup=True)
+                with closing(self.drafts.connect()) as db:
+                    parked = db.execute("""SELECT 1 FROM credit_operation c JOIN draft_order d ON d.id=c.order_id
+                                           WHERE c.operation_id=? AND d.state='paused'""", (pending.id,)).fetchone()
+                if pending.command.get("offline") or parked:
+                    return self._review(pending, attempt, REJECTIONS[error.code])
                 self._finish(pending, attempt, None)
                 account, problem = self._balance(api, pending.customer_id)
                 message = REJECTIONS[error.code]
@@ -247,8 +296,6 @@ class CreditCheckout:
     @staticmethod
     def _uncertain(pending, error):
         message = f"Resultado sin confirmar · {pending.id}. Consultá el resultado de esta misma operación."
-        if error.code == "operation_id_conflict":
-            message = f"ARCA informa otro contenido para {pending.id}. Revisá el ID antes de seguir."
         problem = error.problem if error.problem in NETWORK_DOWN or error.problem is ArcaProblem.AUTH else None
         return CreditResult("pending", message, problem=problem)
 
