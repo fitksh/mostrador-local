@@ -462,6 +462,11 @@ class CheckoutDialog(CenteredDialog):
             self.cancel()
             return
         self.credit_pending = self.arca.credit_checkout.pending(self.order.id)
+        if self.credit_pending and result.state in ("pending", "review"):
+            messagebox.showwarning("Fiado sin confirmar",
+                                   f"{result.message}\nVamos a apartar el pedido. No vuelvas a cobrarlo.", parent=self)
+            self.cancel()
+            return
         if result.account:
             self.account = result.account
         if self.credit_pending is None and self.context is None:

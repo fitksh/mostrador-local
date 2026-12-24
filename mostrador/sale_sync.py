@@ -17,6 +17,7 @@ SALE_DETAIL_LIMIT = 512 * 1024
 REVIEW_MESSAGES = {
     "operation_id_conflict": "ARCA registró otro contenido para este ID.",
     "reconciliation_required": "ARCA requiere conciliar el turno, la hora o la secuencia de esta venta.",
+    "mp_rejected": "ARCA rechazó la venta con Mercado Pago. Revisá el pago antes de volver a enviar.",
     "electronic_unverified": "ARCA no pudo verificar la acreditación electrónica.",
     "offline_cash_window": "ARCA no pudo validar la autorización para efectivo de origen.",
     "invalid_local_sale": "Los datos guardados no se pueden enviar al contrato de ventas.",
@@ -73,6 +74,7 @@ class Delivery:
     operation_id: str
     attempts: int
     command: dict
+    lookup_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,8 @@ class SaleOutbox:
         return db.execute(f"""
             SELECT {fields}
             FROM local_sale s JOIN sale_outbox q USING (operation_id)
-            WHERE s.station_id = ? AND s.operator_id = ? AND q.state = 'pending' AND q.retry_at <= ?
+            WHERE s.station_id = ? AND s.operator_id = ? AND q.retry_at <= ?
+                AND (q.state = 'pending' OR (q.state = 'review' AND q.problem = 'reconciliation_required'))
                 AND (? IS NULL OR s.shift_id = ?)
             ORDER BY q.retry_at, s.occurred_at, s.station_sale_seq LIMIT 1
         """, (str(info.station_id), str(info.operator_id), now, shift_id, shift_id)).fetchone()
@@ -112,13 +115,13 @@ class SaleOutbox:
             db.execute("BEGIN IMMEDIATE")
             row = self._due(db, info, now, """
                 s.operation_id, s.station_id, s.operator_id, s.shift_id, s.occurred_at,
-                s.station_sale_seq, s.total, s.snapshot, q.attempts, q.command
+                s.station_sale_seq, s.total, s.snapshot, q.attempts, q.command, q.state
             """, shift_id)
             if row is None:
                 return None
-            operation_id, attempts, serialized = row[0], row[-2] + 1, row[-1]
+            operation_id, attempts, serialized, state = row[0], row[-3] + 1, row[-2], row[-1]
             try:
-                command = json.loads(serialized) if serialized is not None else _wire_sale(row[:-2])
+                command = json.loads(serialized) if serialized is not None else _wire_sale(row[:-3])
             except (KeyError, TypeError, ValueError):
                 db.execute("UPDATE sale_outbox SET state = 'review', problem = ? WHERE operation_id = ?",
                            ("invalid_local_sale", operation_id))
@@ -129,15 +132,16 @@ class SaleOutbox:
             db.execute("""
                 UPDATE sale_outbox SET attempts = ?, retry_at = ?, command = ? WHERE operation_id = ?
             """, (attempts, now + delay, json.dumps(command, ensure_ascii=False), operation_id))
-        return Delivery(operation_id, attempts, command)
+        return Delivery(operation_id, attempts, command, state == "review")
 
     def finish(self, delivery, *, problem=None, received_at=None, review=False):
         state = "review" if review else "confirmed" if received_at else "pending"
         with closing(self.drafts.connect()) as db, db:
             db.execute("""
                 UPDATE sale_outbox SET state = ?, problem = ?, received_at = ?
-                WHERE operation_id = ? AND attempts = ? AND state = 'pending'
-            """, (state, problem, received_at, delivery.operation_id, delivery.attempts))
+                WHERE operation_id = ? AND attempts = ? AND state = ?
+            """, (state, problem, received_at, delivery.operation_id, delivery.attempts,
+                  "review" if delivery.lookup_only else "pending"))
 
     def resend(self, info, operation_id):
         # Conservar intentos y comando para consultar primero el ID original.
@@ -146,10 +150,12 @@ class SaleOutbox:
         with closing(self.drafts.connect()) as db, db:
             return db.execute("""
                 UPDATE sale_outbox SET state = 'pending', problem = NULL, retry_at = 0
-                WHERE operation_id = ? AND state = 'review' AND problem = 'electronic_unverified'
+                WHERE operation_id = ? AND state = 'review' AND command IS NOT NULL
                   AND operation_id IN (SELECT operation_id FROM local_sale WHERE station_id = ? AND operator_id = ?)
-                  AND EXISTS (SELECT 1 FROM json_each(command, '$.payments')
-                              WHERE json_extract(value, '$.method') IN ('transfer', 'debit', 'credit_card'))
+                  AND (problem IN ('reconciliation_required', 'mp_rejected') OR
+                       (problem = 'electronic_unverified' AND EXISTS (
+                          SELECT 1 FROM json_each(command, '$.payments')
+                          WHERE json_extract(value, '$.method') IN ('transfer', 'debit', 'credit_card', 'mercado_pago'))))
             """, (operation_id, str(info.station_id), str(info.operator_id))).rowcount == 1
 
     def stations(self):
@@ -204,11 +210,11 @@ def _canonical(command):
 def _deliver(transport, delivery, token):
     options = {"operator_token": token, "error_details": True}
     operation_id = delivery.operation_id
-    if delivery.attempts > 1:
+    if delivery.lookup_only or delivery.attempts > 1:
         try:
             receipt = transport.request("GET", f"{OPERATIONS_PATH}/{operation_id}", 200, **options)
         except ArcaError as error:
-            if (error.status, error.code) != (404, "not_found"):
+            if delivery.lookup_only or (error.status, error.code) != (404, "not_found"):
                 raise
         else:
             return reconciled_sale(transport, delivery.command, receipt, options)
@@ -235,10 +241,16 @@ def sync_next(outbox, transport, session, *, shift_id=None):
     try:
         received_at = _deliver(transport, delivery, session.token)
     except ArcaError as error:
+        if delivery.lookup_only and error.code != "operation_id_conflict":
+            # Sigue en revisión. Solo la acción explícita permite un nuevo POST.
+            return error.problem
         retry = (error.code == "operation_in_progress" or error.status in (401, 408, 425, 429)
                  or (error.status is not None and error.status >= 500)
                  or (error.status is None and error.code is None))
         problem = (error.code if error.code in REVIEW_MESSAGES else "rejected") if not retry else error.problem.name
+        if (error.status == 422 and error.code != "electronic_unverified"
+                and any(p["method"] == "mercado_pago" for p in delivery.command["payments"])):
+            problem = "mp_rejected"
         outbox.finish(delivery, problem=problem, review=not retry)
         return error.problem
     outbox.finish(delivery, received_at=received_at)

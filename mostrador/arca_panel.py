@@ -161,15 +161,18 @@ class ArcaPanel(ttk.Frame):
         def sync():
             api = FiadosClient(client, session)
             if creation:
-                accounts.register(api, creation)
+                try:
+                    identifier = accounts.register(api, creation)
+                except ArcaError:
+                    accounts.defer_creation(creation)
+                    raise
+                if identifier is None:
+                    return f"Alta para revisar · {creation['operation_id']}. Consultá Envío de ventas."
             elif operation:
-                permission = SELL_ON_ACCOUNT if operation.kind == "sale" else COLLECT_CREDIT
-                if permission not in session.info.permissions:
-                    return "Falta permiso para enviar una operación de Fiados."
                 result = checkout.deliver(client, session, operation)
                 if result.problem:
                     raise ArcaError(result.problem)
-                if result.state == "pending":
+                if result.state in ("pending", "review"):
                     return result.message
             if refresh and not (creation or operation) and not accounts.refresh(api):
                 return "Hay operaciones sin confirmar. Se conservan los saldos afectados."
@@ -336,8 +339,8 @@ class ArcaPanel(ttk.Frame):
             try:
                 accounts = self.accounts
                 if accounts:
-                    for identifier, reason in accounts.queue():
-                        text.append(f"Fiados · {identifier}\n{reason or 'Pendiente de confirmación en ARCA.'}")
+                    for identifier, reason in accounts.queue(details=True):
+                        text.append(f"Fiados · {identifier}\n{reason}")
                 for station in self.outbox.stations():
                     text.append(f"Puesto {station.station_id}\nPendientes {station.pending} · "
                                 f"Para revisar {station.review} · {_local_confirmation(station.last_confirmation)}")

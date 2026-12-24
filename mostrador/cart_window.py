@@ -1042,6 +1042,9 @@ class SalePanel(tk.Frame):
                 status = dialog.credit_status or "Pendiente de envío a ARCA."
                 self.order_changed(f"✓ Venta #{receipt.operation_id[:8].upper()} guardada. "
                                    f"Vuelto {money(receipt.change)}. {status}")
+            elif self.cart.store.set_aside_credit():
+                self.cart.reload()
+                self.order_changed("Fiado apartado. Revisá su confirmación en Envío de ventas. Podés abrir otro pedido.")
         except (CartError, sqlite3.Error) as error:
             self.show_cart_error(error)
         return "break"

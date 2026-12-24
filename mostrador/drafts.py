@@ -12,7 +12,7 @@ from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_tot
 from mostrador.cash import create_cash_schema
 from mostrador.catalog_reporting import create_catalog_report_schema
 from mostrador.checkout import create_checkout_schema
-from mostrador.credit_accounts import migrate_accounts
+from mostrador.credit_accounts import migrate_accounts, migrate_credit_recovery
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.intake import create_intake_schema
 from mostrador.sale_billing import create_billing_schema
@@ -21,7 +21,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 11
+OPERATIONS_VERSION = 12
 
 
 class DraftError(CartError):
@@ -75,6 +75,8 @@ class DraftStore:
                 migrate_accounts(db)
                 from mostrador.supplier_payments import create_schema
                 create_schema(db)
+            if version < 12:
+                migrate_credit_recovery(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
 
     @staticmethod
@@ -135,12 +137,24 @@ class DraftStore:
             header = db.execute("SELECT id, revision, updated_at FROM draft_order WHERE state = 'active'").fetchone()
             return self._read_order(db, header) if header is not None else None
 
+    def set_aside_credit(self):
+        # Conservar el pedido, sus pagos y el vínculo hasta recuperar el recibo.
+        with closing(self.connect()) as db, db:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                return 0
+            return db.execute("""
+                UPDATE draft_order SET state='paused' WHERE state='active'
+                  AND id IN (SELECT order_id FROM credit_operation WHERE received_at IS NULL)
+            """).rowcount
+
     def paused(self) -> list[DraftOrder]:
         with closing(self.connect()) as db:
             db.execute("BEGIN")
             headers = db.execute("""
                 SELECT id, revision, updated_at FROM draft_order
-                WHERE state = 'paused' ORDER BY updated_at DESC, id
+                WHERE state = 'paused'
+                  AND NOT EXISTS (SELECT 1 FROM credit_operation WHERE order_id = draft_order.id)
+                ORDER BY updated_at DESC, id
             """)
             return [self._read_order(db, header) for header in headers]
 
@@ -225,6 +239,7 @@ class DraftStore:
             db.execute("BEGIN IMMEDIATE")
             self._check_active(db, current)
             self._check_paused(db, order)
+            self._check_credit_pending(db, order)
             if current is not None:
                 self._check_credit_pending(db, current)
                 if current.lines:
@@ -249,6 +264,7 @@ class DraftCart(Cart):
         super().__init__()
         self.store = store
         self.order = None
+        self.store.set_aside_credit()
         self.reload()
 
     def _load(self, order: DraftOrder | None):

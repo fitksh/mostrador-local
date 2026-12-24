@@ -38,6 +38,63 @@ class SalesSyncTests(unittest.TestCase):
         with closing(drafts.connect()) as db:
             return db.execute("SELECT state, attempts, retry_at, command, problem FROM sale_outbox").fetchone()
 
+    def test_mp_only_422_then_reconciliation_lookup(self):
+        drafts = DraftStore(self.path)
+        cart = DraftCart(drafts)
+        cart.add_open(1, "Prueba", "100", "")
+        checkout = CheckoutStore(drafts)
+        checkout.start_attempt(cart.order, CONTEXT, "mercado_pago", Decimal(100))
+        attempt, = checkout.attempts(cart.order.id)
+        checkout.resolve_attempt(cart.order, CONTEXT, attempt.id, "12345")
+        sale = checkout.confirm(cart.order, CONTEXT, Decimal(0), "revision",
+                                displayed_attempts=checkout.attempts(cart.order.id))
+        outbox = SaleOutbox(drafts, clock=lambda: self.now)
+        transport = Mock()
+        missing = ArcaError(ArcaProblem.ROUTE, status=404, code="not_found")
+        review = ArcaError(ArcaProblem.RESPONSE, status=409, code="reconciliation_required")
+        transport.request.side_effect = [ArcaError(ArcaProblem.RESPONSE, status=422, code="electronic_unverified"),
+                                         missing, review, missing, review, missing]
+        sync_next(outbox, transport, self.session)
+        original = transport.request.call_args.kwargs["body"]
+        for _ in range(2):
+            self.assertTrue(outbox.resend(self.session.info, sale.operation_id))
+            sync_next(outbox, transport, self.session)
+            self.assertEqual(transport.request.call_args.kwargs["body"], original)
+        self.now += 300
+        sync_next(outbox, transport, self.session)
+        self.assertEqual(self.row(drafts)[0], "review")
+        self.now += 300
+        transport.request.side_effect = [dict(operation_type="sale", operation_id=sale.operation_id,
+                                              resource_id=sale.operation_id, received_at="2026-12-07T10:01:00Z"),
+                                         {"sale": original}]
+        sync_next(outbox, transport, self.session)
+        self.assertEqual(self.row(drafts)[0], "confirmed")
+        self.assertEqual([c.args[0] for c in transport.request.call_args_list],
+                         ["POST", "GET", "POST", "GET", "POST", "GET", "GET", "GET"])
+
+    def test_different_content_never_clears_review_or_posts(self):
+        drafts = DraftStore(self.path)
+        sale = self.saved(drafts)
+        outbox = SaleOutbox(drafts, clock=lambda: self.now)
+        first = outbox.claim(self.session.info)
+        outbox.finish(first, problem="reconciliation_required", review=True)
+        self.now += 300
+        transport = Mock()
+        transport.request.side_effect = [
+            dict(operation_type="sale", operation_id=sale.operation_id, resource_id=sale.operation_id,
+                 received_at="2026-12-07T10:01:00Z"), {"sale": dict(first.command, total="999.00")}]
+        sync_next(outbox, transport, self.session)
+        self.assertEqual(self.row(drafts)[0::4], ("review", "operation_id_conflict"))
+        self.assertFalse(outbox.resend(self.session.info, sale.operation_id))
+        self.assertEqual([c.args[0] for c in transport.request.call_args_list], ["GET", "GET"])
+
+    def test_old_server_does_not_receive_grant(self):
+        drafts = DraftStore(self.path)
+        now = datetime.now(timezone.utc)
+        grant = OfflineCash(uuid4(), now - timedelta(minutes=1), now + timedelta(hours=1))
+        self.saved(drafts, replace(CONTEXT, offline_cash=grant))
+        self.assertNotIn("offline_authorization_id", SaleOutbox(drafts).claim(self.session.info).command)
+
     def test_legacy_transfer_survives_v10_upgrade_and_resend(self):
         drafts = DraftStore(self.path)
         cart = DraftCart(drafts)

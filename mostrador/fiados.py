@@ -124,7 +124,8 @@ class FiadosClient:
 
     def create_customer(self, command):
         receipt = self.transport.request("POST", CUSTOMERS, (200, 201), body=command,
-                                         operator_token=self.token, errors=CREATE_ERRORS)
+                                         operator_token=self.token, errors=None if command.get("offline") else CREATE_ERRORS,
+                                         error_details=bool(command.get("offline")))
         try:
             if receipt["operation_id"] != command["operation_id"] or receipt["operation_type"] != "create_customer":
                 raise ValueError

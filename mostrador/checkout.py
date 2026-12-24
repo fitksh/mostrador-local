@@ -312,7 +312,7 @@ class CheckoutStore:
                 snapshot_data["customer_id"] = customer_id
                 if context.offline:
                     snapshot_data["offline"] = True
-            if credit is None and not attempts and valid_grant:
+            if valid_grant and (credit is None or not context.offline):
                 snapshot_data["offline_authorization_id"] = str(grant.authorization_id)
                 snapshot_data["supports_sale_origin"] = grant.supports_sale_origin
             snapshot = json.dumps(snapshot_data, ensure_ascii=False)

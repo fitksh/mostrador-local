@@ -200,7 +200,7 @@ class HistoryWindow(tk.Toplevel):
         self.more_button = ttk.Button(display, text="Siguiente", command=lambda: self.search(self.page + 1))
         self.detail_button = ttk.Button(display, text="Ver seleccionada", command=self.open_selection)
         self.remote_button = ttk.Button(display, text="Consultar ID en ARCA", command=self.open_identifier)
-        self.resend_button = ttk.Button(display, text="Reenviar", command=self.resend)
+        self.resend_button = ttk.Button(display, text="Volver a enviar", command=self.resend)
         for button in (self.previous_button, self.more_button, self.detail_button, self.remote_button, self.resend_button):
             button.pack(side="left", padx=(0, 5))
         self.text = ScrolledText(frame, height=13, width=85, wrap="word", state="disabled")
@@ -324,7 +324,7 @@ class HistoryWindow(tk.Toplevel):
         self.search(self.page)
         self.panel.refresh_sales_status()
         self.notice.set("Venta pendiente de envío." if queued else
-                        "Solo podés reenviar tus ventas de este puesto rechazadas por acreditación de pagos declarados.")
+                        "Solo podés reenviar tus ventas de este puesto en revisión por conciliación o acreditación.")
 
     def buttons(self):
         current = self.session

@@ -131,6 +131,88 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(self.accounts.read()[0][7].balance, ACCOUNT.balance)
         self.assertIsNone(self.credit.next_offline(ORIGIN, self.session))
 
+    def test_new_account_rejected_preserves_dependents_and_reason(self):
+        person = self.accounts.create(dict(name="Nueva", alias="", phone=None))
+        dependent = self.sell(person)
+        other = self.sell()
+        self.api.create_customer.side_effect = ArcaError(ArcaProblem.INVALID_REQUEST)
+        self.accounts.register(self.api, self.accounts.next_creation())
+        reopened = CreditAccounts(DraftStore(self.path), ORIGIN, self.session)
+        self.assertIsNone(reopened.next_creation())
+        self.assertIn("rechazada", dict(reopened.queue())[person.customer_id])
+        self.assertIn(dependent.id, dict(reopened.queue()))
+        self.assertIn("Espera el alta", dict(reopened.queue(details=True))[dependent.id])
+        self.assertEqual(self.credit.next_offline(ORIGIN, self.session).id, other.id)
+
+    def test_per_account_order_delay_and_conflict(self):
+        first, second, other = self.sell(), self.sell(), self.sell(PEOPLE[0])
+        self.transport.request.side_effect = ArcaError(ArcaProblem.TIMEOUT)
+        self.credit.deliver(self.transport, self.session, first)
+        self.assertEqual(self.credit.next_offline(ORIGIN, self.session).id, other.id)
+        self.transport.request.side_effect = ArcaError(ArcaProblem.FORBIDDEN, status=403)
+        self.credit.deliver(self.transport, self.session, other)
+        with patch("mostrador.credit_checkout.time", return_value=10**10):
+            pending = self.credit.next_offline(ORIGIN, self.session)
+            self.assertEqual(pending.id, first.id)
+            self.transport.request.side_effect = ArcaError(ArcaProblem.RESPONSE, status=409,
+                                                           code="operation_id_conflict")
+            self.credit.deliver(self.transport, self.session, pending)
+            self.assertIsNone(self.credit.next_offline(ORIGIN, self.session))
+        queue = dict(self.accounts.queue())
+        self.assertIn("permiso", queue[other.id])
+        self.assertIn("contenido", queue[first.id])
+        self.assertIsNone(queue[second.id])
+
+    def test_uncertain_online_sale_set_aside_reserves_sequence_and_recovers(self):
+        cart = DraftCart(self.store)
+        cart.add_open(1, "Prueba", "8000", "")
+        CheckoutStore(self.store).confirm(
+            cart.order, CONTEXT, ZERO, "rev", displayed_attempts=[], credit=(ACCOUNT.customer_id, Decimal(8000)),
+            stage=lambda db, row, key: self.credit.stage_sale(ORIGIN, db, row, key))
+        pending = self.credit.pending(cart.order.id)
+        self.transport.request.side_effect = ArcaError(ArcaProblem.TIMEOUT)
+        self.credit.deliver(self.transport, self.session, pending)
+        new_cart = DraftCart(DraftStore(self.path))
+        self.assertIsNone(new_cart.order)
+        self.assertEqual(self.store.paused(), [])
+        new_cart.add_open(1, "Prueba", "100", "")
+        CheckoutStore(self.store).confirm(new_cart.order, CONTEXT, Decimal(100), "rev", displayed_attempts=[])
+        new_cart.sale_completed()
+        new_cart.add_open(1, "Prueba", "200", "")
+        with patch("mostrador.credit_checkout.time", return_value=10**10):
+            retry = self.credit.next_offline(ORIGIN, self.session)
+            self.assertEqual(retry.id, pending.id)
+            self.transport.request.side_effect = [
+                dict(operation_id=pending.id, operation_type="sale", resource_id=pending.id,
+                     received_at="2026-12-07T23:10:00Z"), {"sale": pending.command}, ACCOUNT_JSON]
+            self.assertEqual(self.credit.deliver(self.transport, self.session, retry).state, "confirmed")
+        self.assertEqual(self.store.active(), new_cart.order)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT station_sale_seq FROM local_sale ORDER BY 1").fetchall(), [(1,), (2,)])
+        self.assertEqual([c.args[0] for c in self.transport.request.call_args_list], ["POST", "GET", "GET", "GET"])
+
+    def test_reconciliation_waits_for_matching_sale_and_never_reposts(self):
+        pending = self.sell()
+        self.transport.request.side_effect = [
+            ArcaError(ArcaProblem.RESPONSE, status=409, code="reconciliation_required"),
+            ArcaError(ArcaProblem.ROUTE, status=404, code="not_found"),
+            dict(operation_id=pending.id, operation_type="sale", resource_id=pending.id,
+                 received_at="2026-12-07T23:10:00Z"), {"sale": pending.command}]
+        self.assertEqual(self.credit.deliver(self.transport, self.session, pending).state, "review")
+        for now, state in ((10**10, "pending"), (10**10 + 60, "confirmed")):
+            with patch("mostrador.credit_checkout.time", return_value=now):
+                retry = self.credit.next_offline(ORIGIN, self.session)
+                self.assertTrue(retry.lookup_only)
+                self.assertEqual(self.credit.deliver(self.transport, self.session, retry).state, state)
+        self.assertEqual([c.args[0] for c in self.transport.request.call_args_list], ["POST", "GET", "GET", "GET"])
+        self.assertFalse(self.accounts.queue())
+
+    def test_collections_block_only_same_account(self):
+        first, second = [self.credit.stage_collection(ORIGIN, self.session, CONTEXT.shift_id, p, Decimal(100))
+                         for p in (ACCOUNT, PEOPLE[1])]
+        self.assertEqual(self.credit.pending(customer_id=second.customer_id).id, second.id)
+        self.assertEqual(self.credit.pending(customer_id=first.customer_id).id, first.id)
+
     def test_filter_five_people(self):
         self.assertEqual([p.name for p in filter_accounts(PEOPLE, "mar")], ["Marta Gómez"])
         for term in ("GOMEZ", "tia", "11923", "Gómez mAR"):
