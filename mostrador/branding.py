@@ -14,6 +14,6 @@ def profile_directory(local_app_data: Path) -> Path:
     legacy = local_app_data / LEGACY_NAME
     legacy_data = legacy / "datos"
     # Mantener el mismo puesto aunque se reemplace o se borre su caché.
-    if (legacy_data / "catalogo.sqlite3").is_file() or (legacy_data / OPERATIONS_FILENAME).is_file():
+    if any((legacy_data / name).is_file() for name in ("catalogo.sqlite3", OPERATIONS_FILENAME, "operativa.existe")):
         return legacy
     return local_app_data / APP_NAME

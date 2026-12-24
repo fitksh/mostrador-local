@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+from mostrador.branding import OPERATIONS_FILENAME
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
 from mostrador.cash import create_cash_schema
 from mostrador.catalog_reporting import create_catalog_report_schema
@@ -40,10 +41,26 @@ class DraftOrder:
         return lines_total(self.lines)
 
 
+class RecoveryRequired(DraftError):
+    """Hace falta una decisión explícita antes de reemplazar el archivo."""
+
+
+def marker(path):
+    return path.with_name("operativa.existe")
+
+
 class DraftStore:
     def __init__(self, path: Path):
         self.path = path
-        with closing(self.connect()) as db, db:
+        guarded = path.name == OPERATIONS_FILENAME
+        exists = path.exists()
+        if guarded and not exists and marker(path).exists():
+            raise RecoveryRequired("Falta la base operativa de este puesto.")
+        with closing(self.connect(create=not exists)) as db, db:
+            if guarded and exists:
+                if (not path.stat().st_size or db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                        or db.execute("PRAGMA user_version").fetchone()[0] == 0):
+                    raise RecoveryRequired("La base operativa está dañada o vacía.")
             db.execute("BEGIN IMMEDIATE")
             version, = db.execute("PRAGMA user_version").fetchone()
             if version > OPERATIONS_VERSION:
@@ -77,7 +94,23 @@ class DraftStore:
                 create_schema(db)
             if version < 12:
                 migrate_credit_recovery(db)
+                db.execute("""CREATE TABLE IF NOT EXISTS operator_name (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS sequence_floor (
+                    station_id TEXT, shift_id TEXT, seq INTEGER NOT NULL, checked INTEGER NOT NULL,
+                    PRIMARY KEY(station_id, shift_id))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS recovery (
+                    id INTEGER PRIMARY KEY CHECK(id=1), station_id TEXT)""")
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
+            if guarded:
+                db.execute("SELECT id, revision FROM draft_order LIMIT 0")
+                db.execute("SELECT operation_id, station_sale_seq FROM local_sale LIMIT 0")
+                db.execute("SELECT state FROM sale_outbox LIMIT 0")
+                db.execute("SELECT command, review FROM credit_operation LIMIT 0")
+                db.execute("SELECT station_id, shift_id, seq, checked FROM sequence_floor LIMIT 0")
+                db.execute("SELECT station_id FROM recovery LIMIT 0")
+        if guarded and not marker(path).exists():
+            marker(path).touch(exist_ok=False)
 
     @staticmethod
     def _create_draft_schema(db):
@@ -111,8 +144,10 @@ class DraftStore:
             )
         """)
 
-    def connect(self):
-        db = sqlite3.connect(self.path)
+    def connect(self, *, create=False):
+        # Una desaparición en plena jornada tampoco debe crear una SQLite vacía.
+        create = create or (not self.path.exists() and not marker(self.path).exists())
+        db = sqlite3.connect(self.path) if create else sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)
         db.execute("PRAGMA foreign_keys = ON")
         return db
 

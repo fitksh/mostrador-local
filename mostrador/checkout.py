@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from mostrador.arca import OfflineCash
 from mostrador.cart import CartError, plain_amount
-from mostrador.cash import require_unpaused
+from mostrador.cash import require_unpaused, sequence_floor
 
 if TYPE_CHECKING:
     from mostrador.drafts import DraftOrder, DraftStore
@@ -295,6 +295,8 @@ class CheckoutStore:
                           AND json_extract(command, '$.shift_id') = ?
                 """, (origin[0], origin[2])).fetchone()
                 last = max(last, reserved)
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 12:
+                last = max(last, sequence_floor(db, origin[0], origin[2], require_checked=True))
             sequence = last + 1
             payments = [dict(method=item.method, amount=f"{item.amount:.2f}", status="declared" if item.declared else "confirmed",
                              confirmation_reference=item.reference) for item in attempts]

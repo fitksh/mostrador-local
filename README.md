@@ -18,6 +18,27 @@ Usá la misma cuenta de Windows al actualizar. Los puestos que ya tenían Mostra
 
 Los precios sincronizados se usan en la pantalla de venta y en las etiquetas. Las etiquetas ya no imprimen el PLU. Mostral retiró la programación de la Aura. Si un puesto conserva volcados o registros de la prueba anterior, archivá `datos\balanzas` como evidencia. [Historial de la prueba con la Aura](https://lific.dulceysalado.ar/MOST/issues/MOST-3)
 
+## Copias operativas y recuperación
+
+Mostral guarda una copia de la base operativa del puesto en ArcaDyS cuando
+hay cambios y pasaron cinco minutos desde la última copia, y al salir si
+hay cambios. Mirá la hora en la barra de avisos. Si pasan más de 30 minutos
+con cambios sin copiar, revisá la red y la configuración del puesto.
+Si ArcaDyS no admite copias, actualizalo. La venta habitual sigue disponible.
+
+1. En ArcaDyS, con cuenta administradora, abrí **Caja Mostral → Estado de los puestos → Copias operativas**.
+   Descargá la copia más reciente de ese puesto. Protegé el archivo `.mostral` porque contiene datos personales.
+2. En Mostral elegí **Más → Restaurar copia operativa** y volvé a abrir el programa.
+   Si falta la base o está dañada, el asistente aparece al iniciar. Conservá el marcador
+   `datos/operativa.existe`. Empezar de nuevo deja fuera de uso los pedidos locales anteriores.
+3. Seleccioná la copia. Mostral verifica integridad, esquema y puesto antes del reemplazo.
+   Conserva los archivos anteriores en una carpeta `operativa-anterior-…` dentro de datos.
+4. Conectate a ArcaDyS actualizado e ingresá con el operador original para verificar
+   la numeración del turno y consultar pendientes. Revisá los pedidos, el historial
+   central y los cobros posteriores a la copia antes de continuar. No vuelvas a
+   cobrar, facturar ni cargar una venta para resolver una diferencia. Los cambios
+   que nunca salieron de la netbook sólo pueden recuperarse desde el archivo local.
+
 ## Preparar la sincronización del catálogo en el puesto
 
 1. Con la cuenta de Windows del mostrador, copiá la CA pública entregada por el administrador como `%LOCALAPPDATA%\Mostral\datos\mostrador-ca.crt`. Si la carpeta todavía no existe, abrí Mostral una vez para crearla. La aplicación comprueba la huella SHA-256 DER publicada en [MOST-DOC-4](https://lific.dulceysalado.ar/MOST/pages/15) y usa esa CA para validar el certificado del servidor LAN.

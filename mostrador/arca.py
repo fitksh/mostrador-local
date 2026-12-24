@@ -30,10 +30,11 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 class ArcaProblem(Enum):
     TIMEOUT = "Se agotó el tiempo de espera."
     CONNECTION = "Sin conexión con el servidor."
-    CERTIFICATE = "La verificación del certificado TLS falló."
+    CERTIFICATE = "Falló el certificado TLS. Revisá fecha y hora de Windows y pedí al administrador que verifique el certificado de ArcaDyS."
     AUTH = "ARCA rechazó la credencial del puesto o del operador."
     FORBIDDEN = "ARCA denegó el acceso."
     ROUTE = "La ruta privada no está disponible."
+    SESSION_DOWN = "ArcaDyS no pudo verificar la sesión. Reintentaremos automáticamente."
     SERVICE = "El servicio devolvió un error."
     RESPONSE = "El servidor devolvió una respuesta inesperada."
     CUSTOMER_NOT_FOUND = "La cuenta ya no está disponible en Fiados."
@@ -42,12 +43,13 @@ class ArcaProblem(Enum):
 
 
 class ArcaError(ValueError):
-    def __init__(self, problem: ArcaProblem, *, status=None, code=None, detail=None):
+    def __init__(self, problem: ArcaProblem, *, status=None, code=None, detail=None, unsent=False):
         super().__init__(problem.value)
         self.problem = problem
         self.status = status
         self.code = code
         self.detail = detail
+        self.unsent = unsent
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,9 @@ class SessionInfo:
     cash_register_id: UUID | None
     active_cash_shift: CashShift | None
     offline_cash: OfflineCash | None = None
+    station_expires_at: datetime | None = None
+    server_time: datetime | None = None
+    last_sale_seq: int | None = None
 
     @classmethod
     def parse(cls, record: dict):
@@ -160,9 +165,14 @@ class SessionInfo:
                                            _timestamp(grant["valid_until"]), supported)
                 if not offline_cash.valid_from < offline_cash.valid_until <= expires_at:
                     raise ValueError
+            sequence = record.get("last_sale_seq")
+            if sequence is not None and (type(sequence) is not int or not 0 <= sequence < 2**31):
+                raise ValueError
             return cls(
                 UUID(record["station_id"]), UUID(record["operator_id"]), frozenset(permissions),
                 expires_at, UUID(register) if register is not None else None, active_shift, offline_cash,
+                _timestamp(record["station_expires_at"]) if record.get("station_expires_at") else None,
+                _timestamp(record["server_time"]) if record.get("server_time") else None, sequence,
             )
         except (KeyError, ValueError, TypeError, AttributeError):
             raise ArcaError(ArcaProblem.RESPONSE) from None
@@ -193,7 +203,12 @@ class ArcaClient:
         return LoginSession(operator, SessionInfo.parse(record), token)
 
     def refresh(self, session: LoginSession) -> LoginSession:
-        info = SessionInfo.parse(self.request("GET", SESSION_PATH, 200, operator_token=session.token))
+        try:
+            info = SessionInfo.parse(self.request("GET", SESSION_PATH, 200, operator_token=session.token))
+        except ArcaError as error:
+            if error.problem is ArcaProblem.SERVICE and error.status in (500, 502, 503, 504):
+                raise ArcaError(ArcaProblem.SESSION_DOWN, status=error.status) from None
+            raise
         if (info.station_id, info.operator_id) != (session.info.station_id, session.info.operator_id):
             raise ArcaError(ArcaProblem.RESPONSE)
         return LoginSession(session.operator, info, session.token)
@@ -214,15 +229,19 @@ class ArcaClient:
         if operator_token is not None:
             headers["Authorization"] = f"Bearer {operator_token}"
         payload = None
-        if body is not None:
+        if isinstance(body, bytes):
+            headers["Content-Type"] = "application/octet-stream"
+            payload = body
+        elif body is not None:
             headers["Content-Type"] = "application/json"
             payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         try:
             context = ssl.create_default_context(cafile=str(self.ca_path) if self.ca_path.exists() else None)
         except (OSError, ValueError):
-            raise ArcaError(ArcaProblem.CERTIFICATE) from None
+            raise ArcaError(ArcaProblem.CERTIFICATE, unsent=True) from None
 
+        unsent = True
         expired = Event()
         try:
             # Direct HTTPS to the configured origin, without proxy or redirect handling.
@@ -232,6 +251,7 @@ class ArcaClient:
                 deadline.daemon = True
                 deadline.start()
                 try:
+                    unsent = False
                     conn.request(method, path, body=payload, headers=headers)
                     with conn.getresponse() as response:
                         result = self._read_response(response, expected, errors, error_details, max_response, pdf,
@@ -242,12 +262,12 @@ class ArcaClient:
                     raise ArcaError(ArcaProblem.TIMEOUT)
                 return result
         except TimeoutError:
-            raise ArcaError(ArcaProblem.TIMEOUT) from None
+            raise ArcaError(ArcaProblem.TIMEOUT, unsent=unsent) from None
         except ssl.SSLError:
-            raise ArcaError(ArcaProblem.CERTIFICATE) from None
+            raise ArcaError(ArcaProblem.CERTIFICATE, unsent=unsent) from None
         except (OSError, http.client.HTTPException):
             problem = ArcaProblem.TIMEOUT if expired.is_set() else ArcaProblem.CONNECTION
-            raise ArcaError(problem) from None
+            raise ArcaError(problem, unsent=unsent) from None
         except ArcaError:
             if expired.is_set():
                 raise ArcaError(ArcaProblem.TIMEOUT) from None

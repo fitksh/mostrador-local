@@ -5,7 +5,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
-from mostrador.branding import APP_NAME, profile_directory
+from mostrador.branding import APP_NAME, OPERATIONS_FILENAME, profile_directory
+from mostrador.drafts import DraftError
+from mostrador.operations_restore import open_operations
 from mostrador.catalog import Catalog, CatalogError
 from mostrador.install_update import (
     close_handle, hold_installation, installation_root, open_startup_event, signal_startup, wait_for_update_commit,
@@ -54,19 +56,21 @@ def run(installation, startup, recovered: bool) -> int:
         profile = profile_directory(local_root)
         catalog = Catalog(profile / "datos" / "catalogo.sqlite3",
                           label_station=label_station_config(profile / "etiquetas.json"))
-        window = CounterWindow(root, catalog, installation=installation)
+        operations = open_operations(root, catalog.path.with_name(OPERATIONS_FILENAME), checking=startup is not None)
+        if operations is None:
+            root.destroy()
+            return 1
+        window = CounterWindow(root, catalog, installation=installation, operations=operations)
         if startup is not None:
-            if window.draft_store is None:
-                raise CatalogError("No se pudo abrir la base operativa.")
             # Keep the window and background jobs stopped until the installer commits the swap.
             signal_startup(startup)
             wait_for_update_commit(installation)
     except UpdateError:
         root.destroy()
         return 1
-    except (OSError, sqlite3.Error, CatalogError) as exc:
+    except (OSError, sqlite3.Error, CatalogError, DraftError) as exc:
         if startup is None:
-            messagebox.showerror(APP_NAME, f"No se pudo abrir el catálogo local.\n\n{exc}", parent=root)
+            messagebox.showerror(APP_NAME, f"No se pudieron abrir los datos locales.\n\n{exc}", parent=root)
         root.destroy()
         return 1
     def ready():
@@ -87,6 +91,9 @@ def run(installation, startup, recovered: bool) -> int:
             f"Registro: {installation / 'actualizacion.log'}", parent=root,
         ))
     root.mainloop()
+    # La interfaz ya cerró. Dejar terminar la última copia antes de liberar el puesto.
+    window.backups.tick(window.arca.client, closing_app=True)
+    window.backups.thread.join()
     return 0
 
 

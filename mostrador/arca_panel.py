@@ -22,6 +22,8 @@ from mostrador.credentials import CredentialError
 from mostrador.entry_dialog import EntryDialog
 from mostrador.fiados import CREATE_CUSTOMER, READ_CREDIT, FiadosClient
 from mostrador.fiados_panel import FiadosWindow
+from mostrador.operations_backup import BA, remember_session
+from mostrador.station_notices import queues, queue_text
 from mostrador.sale_billing_panel import BillingWindow
 from mostrador.sale_history_panel import HistoryWindow
 from mostrador.sale_sync import NETWORK_DOWN, REVIEW_MESSAGES, sync_next
@@ -43,6 +45,9 @@ class ArcaPanel(ttk.Frame):
         self.offline = False
         self.logout_pending = False
         self.checked_at = None
+        self.tls_failed = False
+        self.clock_skew = 0
+        self.queue_notice = ""
         self.connection = "Sin puesto configurado."
         self.session_notice = "Sin sesión"
         self.job = self.poll_timer = self.check_timer = None
@@ -116,9 +121,11 @@ class ArcaPanel(ttk.Frame):
 
     @property
     def credit_session(self):
-        if (self.offline and self.session and not self.logout_pending
-                and self.session.info.expires_at > datetime.now(timezone.utc)):
-            return self.session
+        if self.offline and self.session and not self.logout_pending:
+            now = datetime.now(timezone.utc)
+            grant = self.session.info.offline_cash
+            if grant and grant.valid_at(now) and self.session.info.expires_at > now:
+                return self.session
         return self.online_session
 
     @property
@@ -321,6 +328,8 @@ class ArcaPanel(ttk.Frame):
             self.sales_status.set("Envío de ventas · Base operativa no disponible.")
             return
         try:
+            current = str(self.session.info.operator_id) if self.session else None
+            self.queue_notice = queue_text(queues(self.outbox.drafts), current)
             stations = self.outbox.stations()
             accounts = self.accounts
             credits = accounts.queue() if accounts else []
@@ -529,6 +538,17 @@ class ArcaPanel(ttk.Frame):
     def logout(self):
         if self.job is not None or self.session is None:
             return
+        if not self.logout_pending and self.outbox:
+            try:
+                key = str(self.session.info.operator_id)
+                items = [row for row in queues(self.outbox.drafts) if row[0] == key]
+            except sqlite3.Error:
+                messagebox.showerror("Cerrar sesión", "No se pudo revisar la cola del operador.", parent=self.dialog)
+                return
+            if items and not messagebox.askyesno("Cambiar operador",
+                    queue_text(items, key) + "\nVolvé a ingresar con este operador para completar los envíos."
+                    "\n¿Querés cerrar la sesión igual?", parent=self.dialog, default=messagebox.NO):
+                return
         self.logout_pending = True
         self.verified = False
         self.offline = False
@@ -545,11 +565,20 @@ class ArcaPanel(ttk.Frame):
         if session.info.expires_at <= datetime.now(timezone.utc):
             self.clear_session("Sesión vencida. Volvé a ingresar.")
             return
+        if self.outbox:
+            try:
+                remember_session(self.outbox.drafts, session)
+            except (sqlite3.Error, OSError, ValueError):
+                self.clear_session("No se pudo verificar la base operativa. Revisá el puesto y la numeración.")
+                return
+        if session.info.server_time:
+            self.clock_skew = (datetime.now(timezone.utc) - session.info.server_time).total_seconds()
         if not self.verified or self.session is None or self.session.token != session.token:
             self.next_credit_refresh = self.next_credit_retry = 0
             self.credit_notice = ""
             self.next_payment_check = 0
         self.session = session
+        self.tls_failed = False
         self.verified = True
         self.offline = False
 
@@ -579,7 +608,7 @@ class ArcaPanel(ttk.Frame):
             return
         self.job = None
         if update_connection:
-            self.checked_at = datetime.now().astimezone()
+            self.checked_at = datetime.now(BA)
         if problem is None:
             if update_connection:
                 self.connection = CONNECTED
@@ -597,9 +626,13 @@ class ArcaPanel(ttk.Frame):
         self.render()
 
     def connection_lost(self, problem):
+        if problem is ArcaProblem.CERTIFICATE:
+            self.tls_failed = True
+        if getattr(self, "tls_failed", False) and problem in (*NETWORK_DOWN, ArcaProblem.SESSION_DOWN):
+            problem = ArcaProblem.CERTIFICATE
         self.connection = problem.value
         self.verified = False
-        self.offline = problem in NETWORK_DOWN
+        self.offline = problem in NETWORK_DOWN or problem is ArcaProblem.SESSION_DOWN
         if problem is ArcaProblem.AUTH:
             if self.logout_pending:
                 self.clear_session("Sesión sin acceso en ARCA.")
@@ -650,9 +683,9 @@ class ArcaPanel(ttk.Frame):
             detail += f"Puesto verificado: {session.info.station_id}\n"
             if session.info.cash_register_id:
                 detail += f"Cajón: {session.info.cash_register_id}\n"
-            detail += f"Vencimiento de sesión: {session.info.expires_at.astimezone():%d/%m/%Y %H:%M}\n"
+            detail += f"Vencimiento de sesión: {session.info.expires_at.astimezone(BA):%d/%m/%Y %H:%M}\n"
         if shift:
-            detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone():%d/%m/%Y %H:%M}\n"
+            detail += f"Turno: {shift.shift_id}\nApertura: {shift.opened_at.astimezone(BA):%d/%m/%Y %H:%M}\n"
         self.detail.set(detail + self.summary.get() + self.catalog_report_notice)
         for window in tuple(self.credit_windows):
             window.render()
@@ -681,4 +714,4 @@ def _login_fields(operator, password):
 
 
 def _local_confirmation(value):
-    return datetime.fromisoformat(value).astimezone().strftime("%d/%m %H:%M:%S") if value else "—"
+    return datetime.fromisoformat(value).astimezone(BA).strftime("%d/%m %H:%M:%S") if value else "—"
