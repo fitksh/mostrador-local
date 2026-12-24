@@ -136,7 +136,10 @@ class CreditAccounts:
                           AND creation IS NULL""", (*self.scope, identifier))
             db.execute("""UPDATE credit_account SET customer_id=?, creation=NULL
                           WHERE origin=? AND station=? AND customer_id=?""", (identifier, *self.scope, local))
-            db.execute("""UPDATE credit_operation SET command=json_set(command, '$.customer_id', ?)
+            # Una copia recuperada puede ser anterior al alta y al envío de la venta.
+            # Después de asociar el ID real, consultar su recibo antes de volver a enviar.
+            db.execute("""UPDATE credit_operation SET command=json_set(command, '$.customer_id', ?),
+                          attempts=CASE WHEN EXISTS (SELECT 1 FROM recovery) THEN 1 ELSE 0 END
                           WHERE origin=? AND json_extract(command, '$.station_id')=?
                           AND json_extract(command, '$.customer_id')=? AND attempts=0""",
                        (identifier, *self.scope, local))

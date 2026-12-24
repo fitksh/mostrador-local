@@ -292,7 +292,7 @@ class CashWindow(tk.Toplevel):
             if updated is not None:
                 panel.accept_session(updated)
                 panel.connection = CONNECTED
-            if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE, ArcaProblem.SERVICE):
+            if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE, ArcaProblem.SESSION_DOWN, ArcaProblem.SERVICE):
                 panel.connection_lost(problem)
             if report:
                 self.report, self.report_token = report, updated.token if updated is not None else session.token
@@ -442,8 +442,6 @@ class CashWindow(tk.Toplevel):
 
     def _submit(self, action, *, shift_id=None, pending=None, reviewed=None, **fields):
         def task(transport, session, store, outbox):
-            if action == "cash_checkpoint" and pending is None:
-                store.freeze(session.info.station_id, shift_id)
             updated = transport.refresh(session)
             info = updated.info
             api = CashClient(transport, updated)
@@ -456,7 +454,7 @@ class CashWindow(tk.Toplevel):
                 if action == "cash_checkpoint" and "sell" in info.permissions:
                     while outbox.has_due(info, shift_id=shift_id):
                         problem = sync_next(outbox, transport, updated, shift_id=shift_id)
-                        if problem in NETWORK_DOWN or problem is ArcaProblem.AUTH:
+                        if problem in NETWORK_DOWN or problem in (ArcaProblem.AUTH, ArcaProblem.CERTIFICATE):
                             raise ArcaError(problem)
                 if reviewed is not None:
                     current_report = api.read(shift_id)

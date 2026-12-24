@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from mostrador import theme
+from mostrador.arca import ArcaProblem
 from mostrador.arca_panel import ArcaPanel
 from mostrador.branding import APP_NAME, OPERATIONS_FILENAME
 from mostrador.cart_window import SalePanel
@@ -22,6 +23,9 @@ from mostrador.drafts import DraftCart, DraftError, DraftStore
 from mostrador.expiries import ExpirySummary
 from mostrador.install_update import launch_update
 from mostrador.intake_panel import IntakeWindow
+from mostrador.operations_backup import BackupWorker
+from mostrador.operations_restore import REQUEST
+from mostrador.station_notices import session_notices
 from mostrador.labels import LabelWindow
 from mostrador.sale_sync import SaleOutbox
 from mostrador.sync import CA_FILENAME, SYNC_INTERVAL_MS, SyncError, SyncResult, sync_catalog
@@ -56,7 +60,7 @@ class Pill(tk.Label):
 
 
 class CounterWindow:
-    def __init__(self, root: tk.Tk, catalog: Catalog, *, installation: Path | None = None):
+    def __init__(self, root: tk.Tk, catalog: Catalog, *, installation: Path | None = None, operations=None):
         self.root = root
         self.catalog = catalog
         version = installed_version()
@@ -64,7 +68,6 @@ class CounterWindow:
         self.labels = None
         self.cart_window = None
         self.intake_window = None
-        self.draft_store = None
         self.label_connection = tk.StringVar(root, "USB")
         self.sync_job = None
         self.sync_poll = None
@@ -86,16 +89,16 @@ class CounterWindow:
         root.geometry(f"{width}x{height}")
 
         self.build_topbar(root, version)
+        self.notices = tk.Label(root, anchor="w", justify="left", padx=12, pady=3, font=(theme.FAMILY, 9, "bold"))
+        self.notices.pack(fill="x")
         self.body = tk.Frame(root, background=theme.BG)
         self.body.pack(fill="both", expand=True)
         self.build_statusbar(root, version, installation, update_directory)
 
-        try:
-            self.draft_store = DraftStore(catalog.path.with_name(OPERATIONS_FILENAME))
-        except (DraftError, sqlite3.Error):
-            pass
-        outbox = SaleOutbox(self.draft_store) if self.draft_store is not None else None
-        reporter = CatalogReporter(catalog, outbox) if outbox is not None else None
+        self.draft_store = operations or DraftStore(catalog.path.with_name(OPERATIONS_FILENAME))
+        self.backups = BackupWorker(self.draft_store)
+        outbox = SaleOutbox(self.draft_store)
+        reporter = CatalogReporter(catalog, outbox)
         # El panel de ARCA conserva su lógica y sus ventanas; su estado se muestra en la barra superior.
         self.arca = ArcaPanel(self.body, catalog.path.parent.parent, outbox=outbox, catalog_reporter=reporter)
         self.revision = catalog.revision()
@@ -152,6 +155,7 @@ class CounterWindow:
         menu.add_command(label="Pagos y facturas", command=lambda: self.arca.open_billing())
         menu.add_command(label="Envío de ventas a ARCA", command=lambda: self.arca.open_sales())
         menu.add_command(label="Sesión de ARCA (operador y turno)", command=lambda: self.arca.open_controls())
+        menu.add_command(label="Restaurar copia operativa…", command=self.request_restore)
         menu.add_separator()
         menu.add_command(label="Pedir alta de producto…", command=lambda: self.open_intake("create", search=""))
         menu.add_command(label="Avisar faltante del producto elegido…", command=self.catalog_shortage)
@@ -168,6 +172,15 @@ class CounterWindow:
         menu.add_command(label=f"Acerca de {APP_NAME}", command=lambda: messagebox.showinfo(
             APP_NAME, f"{APP_NAME} {version or 'de desarrollo'}\nPunto de venta de Dulce y Salado.",
             parent=root))
+
+    def request_restore(self):
+        if messagebox.askyesno("Restaurar copia operativa",
+                "Para restaurar sin envíos en curso, elegí la copia al volver a abrir Mostral. "
+                "¿Querés abrir el asistente de recuperación en el próximo inicio?", parent=self.root):
+            try:
+                self.draft_store.path.with_name(REQUEST).touch()
+            except OSError:
+                messagebox.showerror("Restaurar", "No se pudo guardar la solicitud en la carpeta de datos.", parent=self.root)
 
     def adapt_topbar(self, event):
         # En pantallas angostas Historial queda sólo en el menú para no cortar Fiados y Caja.
@@ -195,6 +208,26 @@ class CounterWindow:
     def refresh_pills(self):
         self.pill_timer = self.root.after(PILL_REFRESH_MS, self.refresh_pills)
         arca = self.arca
+        self.backups.tick(arca.client)
+        backup, strong = self.backups.status()
+        notices = [backup]
+        if arca.session:
+            messages, urgent = session_notices(arca.session.info, datetime.now(timezone.utc), arca.clock_skew)
+            notices.extend(messages)
+            strong |= urgent
+        if arca.queue_notice:
+            notices.append(arca.queue_notice)
+        if arca.connection == ArcaProblem.CERTIFICATE.value:
+            notices.append(arca.connection)
+            strong = True
+        if not arca.session and arca.session_notice.startswith("No se pudo verificar"):
+            notices.append(arca.session_notice)
+        warning = len(notices) > 1 + int(bool(arca.session and arca.session.info.offline_cash))
+        tone = "error" if strong else "warn" if warning or self.backups.problem or any(
+            "vencer" in item or "vencido" in item for item in notices) else "idle"
+        bg, fg = Pill.TONES[tone]
+        self.notices.configure(text="   ·   ".join(notices), background=bg, foreground=fg,
+                               wraplength=max(940, self.root.winfo_width() - 32))
         session = arca.online_session
         if session is not None:
             shift = session.info.active_cash_shift
@@ -283,9 +316,6 @@ class CounterWindow:
     def open_cart(self, _event=None):
         if self.cart_window is None:
             try:
-                if self.draft_store is None:
-                    self.draft_store = DraftStore(self.catalog.path.with_name(OPERATIONS_FILENAME))
-                    self.arca.outbox = SaleOutbox(self.draft_store)
                 cart = DraftCart(self.draft_store)
             except (DraftError, sqlite3.Error) as error:
                 messagebox.showerror("Pedido", f"No se pudieron abrir los pedidos del puesto.\n\n{error}",

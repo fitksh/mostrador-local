@@ -2,7 +2,7 @@
 
 import json
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -37,6 +37,14 @@ def create_cash_schema(db):
     """)
 
 
+def sequence_floor(db, station_id, shift_id, *, require_checked=False):
+    scope = (str(station_id), str(shift_id))
+    floor = db.execute("SELECT seq, checked FROM sequence_floor WHERE station_id=? AND shift_id=?", scope).fetchone()
+    if require_checked and (not floor or not floor[1]) and db.execute("SELECT 1 FROM recovery").fetchone():
+        raise CartError("Conectate a ArcaDyS actualizado para verificar la numeración del turno antes de cobrar.")
+    return floor[0] if floor else 0
+
+
 def require_unpaused(db, station_id, shift_id):
     if db.execute("SELECT 1 FROM cash_pause WHERE station_id = ? AND shift_id = ?",
                   (str(station_id), str(shift_id))).fetchone():
@@ -56,6 +64,7 @@ class CashOperation:
     origin: str
     kind: str
     command: dict
+    new_pause: bool = field(default=False, compare=False)
 
     @property
     def id(self):
@@ -69,6 +78,7 @@ class CashStore:
     def check_unpaused(self, station_id, shift_id):
         with closing(self.drafts.connect()) as db:
             require_unpaused(db, station_id, shift_id)
+            sequence_floor(db, station_id, shift_id, require_checked=True)
 
     def last_paused_shift(self, station_id):
         with closing(self.drafts.connect()) as db:
@@ -115,22 +125,27 @@ class CashStore:
             AND state IN ('pending', 'review')
         """, scope).fetchone()
         pause = db.execute("SELECT close_id FROM cash_pause WHERE station_id = ? AND shift_id = ?", scope).fetchone()
-        return CashProgress(max(last_seq, credit_seq), sales + credits + corrections + payments, pause is not None,
+        return CashProgress(max(last_seq, credit_seq, sequence_floor(db, *scope)), sales + credits + corrections + payments, pause is not None,
                             pause[0] if pause else None)
 
     def freeze(self, station_id, shift_id):
         scope = (str(station_id), str(shift_id))
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("""
-                SELECT 1 FROM electronic_attempt e JOIN draft_order d ON d.id = e.order_id
-                WHERE e.station_id = ? AND e.shift_id = ? LIMIT 1
-            """, scope).fetchone():
-                raise CartError("Resolvé los cobros electrónicos de los pedidos de este turno antes de pausarlo.")
-            db.execute("INSERT OR IGNORE INTO cash_pause (station_id, shift_id) VALUES (?, ?)", scope)
+            self._freeze(db, scope)
+
+    @staticmethod
+    def _freeze(db, scope):
+        if db.execute("""
+            SELECT 1 FROM electronic_attempt e JOIN draft_order d ON d.id = e.order_id
+            WHERE e.station_id = ? AND e.shift_id = ? LIMIT 1
+        """, scope).fetchone():
+            raise CartError("Resolvé los cobros electrónicos de los pedidos de este turno antes de pausarlo.")
+        return db.execute("INSERT OR IGNORE INTO cash_pause (station_id, shift_id) VALUES (?, ?)", scope).rowcount == 1
 
     def stage(self, origin, info, action, *, shift_id=None, **fields):
         station_id = str(info.station_id)
+        new_pause = False
         command = dict(operation_id=str(uuid4()), station_id=station_id, operator_id=str(info.operator_id), **fields)
         with closing(self.drafts.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -141,6 +156,10 @@ class CashStore:
                 if action == "cash_movement":
                     require_unpaused(db, station_id, shift_id)
                 else:
+                    # La pausa y el comando nacen juntos. Si falla la preparación local, se revierten ambos.
+                    if action == "cash_checkpoint":
+                        sequence_floor(db, station_id, shift_id, require_checked=True)
+                        new_pause = self._freeze(db, (station_id, str(shift_id)))
                     progress = self._progress(db, station_id, str(shift_id))
                     if not progress.paused or progress.close_id:
                         raise CartError("El puesto debe estar pausado para coordinar el cierre.")
@@ -155,9 +174,9 @@ class CashStore:
             command["occurred_at"] = datetime.now(timezone.utc).isoformat()
             db.execute("INSERT INTO cash_operation VALUES (?, ?, ?, ?)",
                        (station_id, origin, action, json.dumps(command)))
-        return CashOperation(origin, action, command)
+        return CashOperation(origin, action, command, new_pause)
 
-    def finish(self, operation, *, confirmed):
+    def finish(self, operation, *, confirmed, unsent=False):
         command = operation.command
         station_id = command["station_id"]
         with closing(self.drafts.connect()) as db, db:
@@ -165,7 +184,7 @@ class CashStore:
             if self._pending(db, station_id) != operation:
                 raise CartError("Cambió la operación de caja guardada. Volvé a consultarla.")
             db.execute("DELETE FROM cash_operation WHERE station_id = ?", (station_id,))
-            if confirmed and operation.kind == "cancel":
+            if (confirmed and operation.kind == "cancel") or (unsent and operation.new_pause):
                 db.execute("DELETE FROM cash_pause WHERE station_id = ? AND shift_id = ?",
                            (station_id, command["shift_id"]))
             if confirmed and operation.kind == "close_shift":
@@ -211,6 +230,9 @@ class CashClient:
             try:
                 receipt = self.transport.request("POST", path, (200, 201), body=command, **self.options)
             except ArcaError as error:
+                if kind == "cash_checkpoint" and not recover and error.unsent:
+                    store.finish(operation, confirmed=False, unsent=True)
+                    raise
                 if (error.status, error.code) in ((409, "shift_conflict"), (409, "reconciliation_required"),
                                                   (422, "invalid_request"), (404, "not_found")):
                     store.finish(operation, confirmed=False)
