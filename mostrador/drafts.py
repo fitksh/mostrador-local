@@ -12,7 +12,7 @@ from mostrador.branding import OPERATIONS_FILENAME
 from mostrador.cart import Cart, CartError, CartLine, ProductSnapshot, lines_total
 from mostrador.cash import create_cash_schema
 from mostrador.catalog_reporting import create_catalog_report_schema
-from mostrador.checkout import create_checkout_schema
+from mostrador.checkout import create_checkout_schema, create_qr_schema
 from mostrador.credit_accounts import migrate_accounts, migrate_credit_recovery
 from mostrador.credit_checkout import create_credit_schema
 from mostrador.intake import create_intake_schema
@@ -22,7 +22,7 @@ from mostrador.sale_sync import migrate_outbox
 from mostrador.thermal_ticket import create_ticket_schema
 
 
-OPERATIONS_VERSION = 13
+OPERATIONS_VERSION = 14
 
 
 class DraftError(CartError):
@@ -104,8 +104,12 @@ class DraftStore:
             if version < 13:
                 from mostrador.recovery_log import migrate_log
                 migrate_log(db)
+            if version < 14:
+                if version >= 2:
+                    create_qr_schema(db)
                 db.execute(f"PRAGMA user_version = {OPERATIONS_VERSION}")
             if guarded:
+                db.execute("SELECT request_id, started_at, state, manual_reference FROM qr_attempt LIMIT 0")
                 db.execute("SELECT id, revision FROM draft_order LIMIT 0")
                 db.execute("SELECT operation_id, station_sale_seq FROM local_sale LIMIT 0")
                 db.execute("SELECT state FROM sale_outbox LIMIT 0")

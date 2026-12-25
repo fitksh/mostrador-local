@@ -21,6 +21,7 @@ ARCA_STATION_TARGET = f"Dulce y Salado/{APP_NAME}/arca-dys/puesto"
 ARCA_CA_FILENAME = "arca-dys-ca.crt"
 POS_PREFIX = "/api/mostral/pos/v1/"
 SESSION_PATH = POS_PREFIX + "session"
+QR_PATH = POS_PREFIX + "payments/qr"
 TIMEOUT = 5
 MAX_RESPONSE = 32 * 1024
 MAX_PDF_RESPONSE = 8 * 1024 * 1024
@@ -215,6 +216,31 @@ class ArcaClient:
 
     def logout(self, session: LoginSession) -> None:
         self.request("DELETE", SESSION_PATH, 204, operator_token=session.token)
+
+    def qr_status(self, session):
+        try:
+            status = self.request("GET", QR_PATH + "/status", 200, operator_token=session.token,
+                                  error_details=True)
+        except ArcaError as error:
+            if error.status == 404:
+                return {"enabled": False, "reason": None}
+            raise
+        if not isinstance(status.get("enabled"), bool):
+            raise ArcaError(ArcaProblem.RESPONSE)
+        return status
+
+    def create_qr(self, session, request_id, shift_id, amount):
+        body = dict(request_id=request_id, shift_id=shift_id, amount=f"{amount:.2f}")
+        return self.request("POST", QR_PATH, (200, 201), operator_token=session.token,
+                            body=body, error_details=True)
+
+    def get_qr(self, session, request_id):
+        return self.request("GET", f"{QR_PATH}/{request_id}", 200, operator_token=session.token,
+                            error_details=True)
+
+    def cancel_qr(self, session, request_id):
+        return self.request("POST", f"{QR_PATH}/{request_id}/cancel", 200, operator_token=session.token,
+                            error_details=True)
 
     def download_pdf(self, path, session):
         return self.request("GET", path, 200, operator_token=session.token, error_details=True,

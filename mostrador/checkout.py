@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from time import time
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -27,6 +28,8 @@ ZERO = Decimal("0.00")
 MONEY_LIMIT = Decimal("1e16")
 MAX_LINES = 200
 MAX_PAYMENTS = 20
+QR_UNPAID = ("canceled", "expired", "failed")
+QR_PENDING = ("creating", "waiting", "verifying", "review")
 
 
 def create_checkout_schema(db):
@@ -74,6 +77,14 @@ def create_checkout_schema(db):
         )
     """)
     db.execute("CREATE INDEX electronic_attempt_order ON electronic_attempt(order_id)")
+    create_qr_schema(db)
+
+
+def create_qr_schema(db):
+    # El UUID del intento electrónico es también el request_id de ArcaDyS.
+    db.execute("""CREATE TABLE IF NOT EXISTS qr_attempt (
+        request_id TEXT PRIMARY KEY NOT NULL REFERENCES electronic_attempt(id) ON DELETE CASCADE,
+        started_at INTEGER NOT NULL, state TEXT, manual_reference TEXT)""")
 
 
 @dataclass(frozen=True)
@@ -96,6 +107,9 @@ class ElectronicAttempt:
     amount: Decimal
     reference: str | None
     declared: bool = False
+    qr_started_at: int | None = None
+    qr_state: str | None = None
+    manual_reference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,18 +162,19 @@ class CheckoutStore:
     def _attempts(db, order_id: str) -> list[ElectronicAttempt]:
         rows = db.execute("""
             SELECT id, station_id, shift_id, method, amount, COALESCE(declared_reference, confirmation_reference),
-                   declared_reference IS NOT NULL
-            FROM electronic_attempt WHERE order_id = ? ORDER BY rowid
+                   declared_reference IS NOT NULL, q.started_at, q.state, q.manual_reference
+            FROM electronic_attempt e LEFT JOIN qr_attempt q ON q.request_id = e.id
+            WHERE order_id = ? ORDER BY e.rowid
         """, (order_id,))
-        return [ElectronicAttempt(id_, station, shift, method, Decimal(amount), reference, bool(declared))
-                for id_, station, shift, method, amount, reference, declared in rows]
+        return [ElectronicAttempt(id_, station, shift, method, Decimal(amount), reference, bool(declared), *qr)
+                for id_, station, shift, method, amount, reference, declared, *qr in rows]
 
     def attempts(self, order_id: str) -> list[ElectronicAttempt]:
         with closing(self.drafts.connect()) as db:
             return self._attempts(db, order_id)
 
     @staticmethod
-    def _check_turn(attempts, context):
+    def check_turn(attempts, context):
         if any((attempt.station_id, attempt.shift_id) != (str(context.station_id), str(context.shift_id))
                for attempt in attempts):
             raise CartError("El pago electrónico pertenece a otro turno o puesto. Revisalo antes de cobrar.")
@@ -187,7 +202,10 @@ class CheckoutStore:
     def start_attempt(self, order: "DraftOrder", context: SaleContext, method: str, amount: Decimal):
         self._add_payment(order, context, method, amount, None)
 
-    def _add_payment(self, order, context, method, amount, declared_reference):
+    def start_qr(self, order, context, amount):
+        self._add_payment(order, context, "mercado_pago", amount, None, qr=True)
+
+    def _add_payment(self, order, context, method, amount, declared_reference, *, qr=False):
         if context.offline:
             raise CartError("Verificá la conexión con ARCA para registrar pagos electrónicos.")
         with closing(self.drafts.connect()) as db, db:
@@ -197,7 +215,7 @@ class CheckoutStore:
             current = self.drafts.for_checkout(db, order)
             self._check_order(current)
             attempts = self._attempts(db, order.id)
-            self._check_turn(attempts, context)
+            self.check_turn(attempts, context)
             if any(attempt.reference is None for attempt in attempts):
                 raise CartError("Resolvé el intento electrónico pendiente antes de agregar otro.")
             if method not in ELECTRONIC_METHODS:
@@ -207,14 +225,38 @@ class CheckoutStore:
                 raise CartError("El importe electrónico debe ser positivo y no superar el saldo.")
             if len(attempts) + 1 + (amount < balance) > MAX_PAYMENTS:
                 raise CartError(f"El cobro admite hasta {MAX_PAYMENTS} pagos por venta.")
+            attempt_id = str(uuid4()) if qr else uuid4().hex
             db.execute("""
                 INSERT INTO electronic_attempt (id, order_id, station_id, shift_id, method, amount, declared_reference)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (uuid4().hex, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}",
+            """, (attempt_id, order.id, str(context.station_id), str(context.shift_id), method, f"{amount:.2f}",
                   declared_reference))
+            if qr:
+                db.execute("INSERT INTO qr_attempt (request_id, started_at) VALUES (?, ?)", (attempt_id, int(time())))
+
+    def apply_qr(self, order, context, attempt, result):
+        state, reference = result.get("state"), result.get("reference")
+        if (attempt.qr_started_at is None or result.get("request_id") != attempt.id
+                or result.get("amount") != f"{attempt.amount:.2f}"
+                or state not in (*QR_PENDING, *QR_UNPAID, "approved")
+                or (state == "approved" and not isinstance(reference, str))):
+            raise CartError("La respuesta del QR no coincide con el cobro. Pedí ayuda y no vuelvas a cobrar.")
+        if state != attempt.qr_state:
+            self._resolve_attempt(order, context, attempt.id, reference if state == "approved" else None,
+                                  qr_state=state)
+        return state
+
+    def reject_qr_creation(self, order, context, attempt_id):
+        self._resolve_attempt(order, context, attempt_id, None, qr_state="rejected")
+
+    def save_qr_reference(self, order, context, attempt_id, reference):
+        self._resolve_attempt(order, context, attempt_id, reference, qr_state="manual")
 
     def resolve_attempt(self, order: "DraftOrder", context: SaleContext, attempt_id: str, reference: str | None):
-        if context.offline:
+        self._resolve_attempt(order, context, attempt_id, reference)
+
+    def _resolve_attempt(self, order, context, attempt_id, reference, *, qr_state=None):
+        if context.offline and qr_state != "manual":
             raise CartError("Verificá la conexión con ARCA para resolver pagos electrónicos.")
         if reference is not None:
             reference = reference.strip()
@@ -225,10 +267,26 @@ class CheckoutStore:
             self._check_not_submitted(db, order.id)
             self.drafts.for_checkout(db, order)
             attempts = self._attempts(db, order.id)
-            self._check_turn(attempts, context)
+            self.check_turn(attempts, context)
             pending = next((item for item in attempts if item.id == attempt_id and item.reference is None), None)
             if pending is None:
                 raise CartError("El intento cambió. Volvé a abrir Cobrar.")
+            if pending.qr_started_at is not None:
+                if qr_state == "manual" and reference:
+                    # El número anotado no acredita el pago ni libera el pedido.
+                    db.execute("UPDATE qr_attempt SET manual_reference = ? WHERE request_id = ?",
+                               (reference, attempt_id))
+                    return
+                if qr_state in QR_PENDING:
+                    db.execute("UPDATE qr_attempt SET state = ? WHERE request_id = ?", (qr_state, attempt_id))
+                    return
+                creation_rejected = qr_state == "rejected" and pending.qr_state is None and not pending.manual_reference
+                if qr_state == "approved" and reference:
+                    db.execute("UPDATE qr_attempt SET state = 'approved' WHERE request_id = ?", (attempt_id,))
+                elif not creation_rejected and qr_state not in QR_UNPAID:
+                    raise CartError("Esperá a que ArcaDyS confirme cómo terminó el QR.")
+            elif qr_state is not None:
+                raise CartError("Este intento no corresponde a un QR.")
             if reference is None:
                 db.execute("DELETE FROM electronic_attempt WHERE id = ?", (attempt_id,))
             else:
@@ -267,7 +325,7 @@ class CheckoutStore:
             attempts = self._attempts(db, order.id)
             if attempts != displayed_attempts:
                 raise CartError("Cambió el reparto de pagos. Volvé a abrir Cobrar para revisar los importes.")
-            self._check_turn(attempts, context)
+            self.check_turn(attempts, context)
             if any(attempt.reference is None for attempt in attempts):
                 raise CartError("Hay un intento electrónico pendiente. Resolvelo antes de guardar la venta.")
             occurred_at = datetime.now(timezone.utc)

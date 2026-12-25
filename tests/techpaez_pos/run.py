@@ -23,7 +23,7 @@ from support import (
 )
 
 from mostrador import sync
-from mostrador.arca import ARCA_CA_FILENAME, POS_PREFIX, ArcaClient, ArcaError, Station
+from mostrador.arca import ARCA_CA_FILENAME, POS_PREFIX, QR_PATH, ArcaClient, ArcaError, Station
 from mostrador.branding import profile_directory
 from mostrador.cart import money
 from mostrador.cart_window import PausedOrdersDialog
@@ -461,6 +461,75 @@ class Circuit:
         assert not queue.pending() and queue.expected(self.ids["new_shift"]) == 700 and not item["active"], item
         print("PROVEEDORES: Cristi pagó $100; Kirchner lo corrigió a $40 y lo anuló; la caja siguió cada cambio.", flush=True)
 
+    def start_qr(self, root, dialog, received):
+        dialog.received.set(received)
+        dialog.method.current(tuple(ELECTRONIC_METHODS).index("mercado_pago"))
+        dialog.method.event_generate("<<ComboboxSelected>>")
+        wait(root, dialog.qr_button.winfo_manager, "No se ofreció el QR")
+        assert dialog.qr_button.instate(["!disabled"]), dialog.error.get()
+        caption = dialog.qr_button.cget("text")
+        dialog.qr_button.invoke()
+        assert dialog.pending_qr(), dialog.error.get()
+        return caption
+
+    def qr_cut(self, root, app):
+        """Se pierde la respuesta del alta y se cierra Mostral con el QR en curso."""
+        cart = self.cart(app)
+        self.quick(cart, "500")
+        link = self.links["Kirchner"]
+
+        def pay(dialog):
+            link.lose = QR_PATH
+            assert self.start_qr(root, dialog, "200") == "Cobrar con QR · $300"
+            self.ids["qr"] = dialog.pending.id
+            wait(root, lambda: link.lose is None and not dialog.qr.running)
+            assert dialog.pending_qr() and dialog.confirm_button.instate(["disabled"])
+
+        self.ids["qr_sale"] = str(UUID(cart.cart.order.id))
+        modal(cart, CheckoutDialog, cart.checkout_button.invoke, pay)
+
+    def qr_recover(self, root, app):
+        cart = self.cart(app)
+        if not cart.cart.lines:
+            modal(cart, PausedOrdersDialog, cart.paused_button.invoke, lambda dialog: dialog.recover_button.invoke())
+        assert str(UUID(cart.cart.order.id)) == self.ids["qr_sale"]
+
+        def pay(dialog):
+            assert dialog.pending_qr() and dialog.pending.id == self.ids["qr"]
+            wait(root, lambda: dialog.pending is None, "El QR no se aprobó")
+            assert dialog.attempts[0].reference == "SIM-QR-" + UUID(self.ids["qr"]).hex, dialog.error.get()
+            dialog.received.set("200")
+            dialog.confirm_button.invoke()
+            wait(root, lambda: not dialog.winfo_exists() or not dialog.verifying)
+            assert dialog.result and dialog.result.operation_id == self.ids["qr_sale"]
+
+        modal(cart, CheckoutDialog, cart.checkout_button.invoke, pay)
+        wait(root, lambda: queue_record(app.arca, self.ids["qr_sale"])[0] == "confirmed", seconds=30)
+        created = {body["request_id"] for method, path, _, body in self.links["Kirchner"].events
+                   if method == "POST" and path == QR_PATH}
+        assert created == {self.ids["qr"]}, created
+        print("QR: $200 efectivo y $300 QR; respuesta perdida, cierre y reapertura con la misma orden.", flush=True)
+
+    def qr_cancel(self, root, app):
+        cart = self.cart(app)
+        self.quick(cart, "400")
+        self.ids["qr_canceled_sale"] = str(UUID(cart.cart.order.id))
+
+        def pay(dialog):
+            self.start_qr(root, dialog, "")
+            wait(root, lambda: dialog.pending.qr_state == "waiting" and not dialog.qr.running, "No llegó el QR")
+            dialog.cancel_qr_button.invoke()
+            wait(root, lambda: dialog.pending is None, "El QR no se canceló")
+            assert not dialog.attempts and "QR cancelado" in dialog.error.get()
+            dialog.received.set("400")
+            dialog.confirm_button.invoke()
+            wait(root, lambda: not dialog.winfo_exists() or not dialog.verifying)
+            assert dialog.result and dialog.result.operation_id == self.ids["qr_canceled_sale"]
+
+        modal(cart, CheckoutDialog, cart.checkout_button.invoke, pay)
+        wait(root, lambda: queue_record(app.arca, self.ids["qr_canceled_sale"])[0] == "confirmed", seconds=30)
+        print("QR: cancelado en Mercado Pago y cobrado en efectivo.", flush=True)
+
     def check_server(self):
         counts = backend("arca", """
 import json
@@ -475,7 +544,7 @@ with SessionLocal() as db:
               Payment, BillingRequest, SimulatedVoucher, Invoice]
     print(json.dumps([db.scalar(select(func.count()).select_from(table)) for table in tables]))
 """)
-        assert counts == [2, 2, 1, 1, 2, 1, 1, 1, 1], counts
+        assert counts == [4, 2, 1, 1, 2, 2, 1, 1, 1], counts
         for name in self.stations:
             client, session = self.client_session(name)
             assert str(session.info.active_cash_shift.shift_id) == self.ids["new_shift"]
@@ -499,6 +568,9 @@ with SessionLocal() as db:
         self.run("Cristi", self.close)
         self.run("Cristi", self.recover_and_open, select=False)
         self.supplier_payment()
+        self.run("Kirchner", self.qr_cut)
+        self.run("Kirchner", self.qr_recover)
+        self.run("Cristi", self.qr_cancel)
         self.check_server()
 
 

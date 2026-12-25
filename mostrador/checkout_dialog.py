@@ -2,6 +2,7 @@
 
 import sqlite3
 import tkinter as tk
+from time import time
 from tkinter import messagebox, ttk
 
 from mostrador import theme
@@ -9,10 +10,14 @@ from mostrador.connection_ui import reconnect_button, show_connection
 from mostrador.window_placement import CenteredDialog, center_window
 from mostrador.amount_input import amount_entry, format_amount
 from mostrador.cart import CartError, money
-from mostrador.checkout import ELECTRONIC_METHODS, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos
+from mostrador.arca import ArcaError
+from mostrador.checkout import (
+    ELECTRONIC_METHODS, QR_PENDING, ZERO, cash_summary, confirmed_electronic, read_amount, whole_pesos,
+)
 from mostrador.credit_checkout import SELL_ON_ACCOUNT
 from mostrador.fiados import READ_CREDIT
 from mostrador.fiados_panel import FiadosWindow, account_caption
+from mostrador.qr_checkout import QrRequests
 
 
 class CheckoutDialog(CenteredDialog):
@@ -26,6 +31,10 @@ class CheckoutDialog(CenteredDialog):
         self.account = None
         self.credit_status = None
         self.verifying = False
+        self.qr_enabled = False
+        self.qr = QrRequests(self, self.receive_qr)
+        self.qr_clock = None
+        self.qr_message = "Consultando el QR. No vuelvas a cobrar."
         self.attempts = store.attempts(order.id)
         super().__init__(parent, title="Cobrar · Mostral")
 
@@ -135,18 +144,25 @@ class CheckoutDialog(CenteredDialog):
         ttk.Entry(self.optional, textvariable=self.reference, width=35).pack(anchor="w")
         self.mp_help = ttk.Label(electronic, text="Cuando veas el pago acreditado, cargá el número de operación")
         self.mp_help.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.qr_button = ttk.Button(electronic, style="Success.TButton", command=self.start_qr)
+        self.qr_button.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.qr_button.grid_remove()
         self.pending_payment = ttk.Frame(electronic)
         self.pending_payment.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(self.pending_payment, textvariable=self.pending_text, wraplength=442).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 4),
         )
-        ttk.Label(self.pending_payment, text="Referencia").grid(row=1, column=0, sticky="w", padx=(0, 4))
+        self.reference_label = ttk.Label(self.pending_payment, text="Referencia")
+        self.reference_label.grid(row=1, column=0, sticky="w", padx=(0, 4))
         self.reference_entry = ttk.Entry(self.pending_payment, textvariable=self.reference, width=18)
         self.reference_entry.grid(row=1, column=1, sticky="ew")
         self.credit_button = ttk.Button(self.pending_payment, text="Confirmar acreditación", command=self.credit)
         self.credit_button.grid(row=1, column=2, sticky="w", padx=(6, 0))
         self.discard_button = ttk.Button(self.pending_payment, text="Descartar intento…", command=self.discard)
         self.discard_button.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.cancel_qr_button = ttk.Button(self.pending_payment, text="Cancelar QR", command=self.cancel_qr)
+        self.cancel_qr_button.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.cancel_qr_button.grid_remove()
         ttk.Label(parent, textvariable=self.error, wraplength=445, foreground="#a22323").pack(anchor="w", pady=(6, 0))
         return self.cash_entry
 
@@ -165,6 +181,7 @@ class CheckoutDialog(CenteredDialog):
         self.bind("<KP_Enter>", self.confirm_with_enter)
         self.received.trace_add("write", self.render_summary)
         self.credit_amount.trace_add("write", self.render_summary)
+        self.electronic_amount.trace_add("write", self.render_qr_amount)
         # Medir con ambas secciones abiertas antes de ocultar las que están vacías.
         self.update_idletasks()
         self.canvas.configure(width=self.content.winfo_reqwidth() + self.scrollbar.winfo_reqwidth())
@@ -175,6 +192,11 @@ class CheckoutDialog(CenteredDialog):
             self.toggle_section(self.electronic_section, initial=True)
         self.update_idletasks()
         self.canvas.configure(height=self.content.winfo_reqheight())
+        if self.pending_qr():
+            self.reference.set(self.pending.manual_reference or "")
+            self.watch_qr()
+        elif self.context and not self.context.offline and self.arca.online_session:
+            self.qr.start(self.arca.client, self.arca.online_session, "status")
 
     def section(self, title):
         container = ttk.Frame(self.content)
@@ -253,6 +275,12 @@ class CheckoutDialog(CenteredDialog):
     def select_method(self, _event=None):
         self.reference.set("")
         self.render_payments()
+        if self.qr_button.winfo_manager():
+            self.reveal_qr()
+
+    def reveal_qr(self):
+        self.update_idletasks()
+        self.canvas.yview_moveto(1)
 
     def render_payments(self):
         self.payments.delete(*self.payments.get_children())
@@ -263,22 +291,200 @@ class CheckoutDialog(CenteredDialog):
             self.payments.insert("", "end", values=(ELECTRONIC_METHODS[item.method], money(item.amount), state))
         index = self.method.current()
         mp = index >= 0 and tuple(ELECTRONIC_METHODS)[index] == "mercado_pago"
-        self.register_button.configure(text="Iniciar cobro" if mp else "Agregar pago")
+        mp_label = "Carga manual" if self.qr_enabled else "Iniciar cobro"
+        self.register_button.configure(text=mp_label if mp else "Agregar pago")
         self.optional.grid_remove()
         self.mp_help.grid_remove()
+        self.qr_button.grid_remove()
+        self.cancel_qr_button.grid_remove()
         if self.pending:
             self.new_payment.grid_remove()
             self.pending_payment.grid()
-            self.pending_text.set(self.mp_help.cget("text") if self.pending.method == "mercado_pago"
-                                  else "Resolvé el intento anterior o descartalo si no se cobró.")
+            if self.pending_qr():
+                self.discard_button.grid_remove()
+                self.cancel_qr_button.grid()
+                self.qr_notice(self.qr_message)
+            else:
+                self.discard_button.grid()
+                self.manual_controls(True)
+                self.pending_text.set(self.mp_help.cget("text") if self.pending.method == "mercado_pago"
+                                      else "Resolvé el intento anterior o descartalo si no se cobró.")
         else:
             self.pending_payment.grid_remove()
             self.new_payment.grid()
-            if mp:
+            if mp and self.qr_enabled:
+                self.qr_button.grid()
+            elif mp:
                 self.mp_help.grid()
             elif index >= 0:
                 self.optional.grid()
         self.render_summary()
+
+    def pending_qr(self):
+        return self.pending is not None and getattr(self.pending, "qr_started_at", None) is not None
+
+    def qr_amount(self):
+        balance = self.order.total - confirmed_electronic(self.attempts) - self.fiado_amount()
+        due, _ = cash_summary(balance, self.cash_received())
+        value = self.electronic_amount.get().strip()
+        amount = read_amount(value) if value else due
+        if not ZERO < amount <= due:
+            raise CartError("El importe del QR debe ser mayor que cero y no superar lo que falta.")
+        return amount
+
+    def render_qr_amount(self, *_):
+        if not self.qr_enabled or self.pending:
+            return
+        try:
+            amount = self.qr_amount()
+        except CartError:
+            self.qr_button.configure(text="Cobrar con QR")
+            self.qr_button.state(["disabled"])
+            return
+        text = money(amount)
+        if amount != int(amount):
+            text = "$" + format_amount(f"{amount:.2f}".replace(".", ","))[0]
+        self.qr_button.configure(text=f"Cobrar con QR · {text}")
+        self.qr_button.state(["disabled"] if self.verifying or self.credit_pending else ["!disabled"])
+
+    def start_qr(self):
+        if not self.qr_enabled or self.pending or self.verifying:
+            return
+        if self.change_payments(lambda context: self.store.start_qr(self.order, context, self.qr_amount())):
+            self.watch_qr("create")
+
+    def watch_qr(self, action="get"):
+        self.qr_notice("Confirmando el QR. No vuelvas a cobrar.")
+        self.tick_qr()
+        self.request_qr(action)
+        self.reveal_qr()
+
+    def tick_qr(self):
+        self.qr_clock = None
+        if self.pending_qr():
+            elapsed = max(0, int(time()) - self.pending.qr_started_at)
+            self.pending_text.set(f"QR · {elapsed // 60:02d}:{elapsed % 60:02d} · {self.qr_message}")
+            self.qr_clock = self.after(1000, self.tick_qr)
+
+    def manual_controls(self, visible):
+        for control in (self.reference_label, self.reference_entry, self.credit_button):
+            if visible:
+                control.grid()
+            else:
+                control.grid_remove()
+        self.credit_button.configure(text="Anotar operación" if self.pending_qr() else "Confirmar acreditación")
+
+    def qr_notice(self, message, *, manual=False):
+        changed = message != self.qr_message
+        self.qr_message = message
+        self.manual_controls(manual)
+        if self.qr_clock is not None:
+            self.after_cancel(self.qr_clock)
+            self.tick_qr()
+            if changed:
+                self.reveal_qr()
+
+    def cancel_qr(self):
+        self.qr_notice("Consultando la cancelación. No vuelvas a cobrar.")
+        self.request_qr("cancel")
+
+    def request_qr(self, action="get"):
+        if not self.pending_qr() or self.qr.running:
+            return
+        try:
+            context = self.check_context()
+            self.store.check_turn([self.pending], context)
+            session = self.arca.online_session
+            if not session or context.offline:
+                raise CartError("Sin conexión con ArcaDyS.")
+        except (CartError, sqlite3.Error) as error:
+            message = "No se pudo verificar el turno." if isinstance(error, sqlite3.Error) else str(error)
+            self.qr_notice(f"{message} QR pendiente. No vuelvas a cobrar.", manual=True)
+            self.qr.later(self.request_qr)
+            return
+        self.cancel_qr_button.state(["disabled"])
+        self.qr.start(self.arca.client, session, action, self.pending)
+
+    def reload_qr(self):
+        self.attempts = self.store.attempts(self.order.id)
+        self.pending = next((item for item in self.attempts if item.reference is None), None)
+
+    def receive_qr(self, action, attempt, result):
+        if action == "status":
+            if not isinstance(result, ArcaError) and result["enabled"]:
+                self.qr_enabled = True
+                if not self.pending and self.mp_help.winfo_manager():
+                    self.mp_help.grid_remove()
+                    self.register_button.configure(text="Carga manual")
+                    self.qr_button.grid()
+                    self.render_qr_amount()
+                    self.reveal_qr()
+            return
+        if not self.pending_qr() or self.pending.id != attempt.id:
+            return
+        self.cancel_qr_button.state(["!disabled"])
+        try:
+            if isinstance(result, ArcaError):
+                if (action == "get" and result.status == 404 and self.pending.qr_state is None
+                        and not self.pending.manual_reference):
+                    # Se pudo cortar antes del POST. Reenviar sólo el intento guardado.
+                    self.request_qr("create")
+                    return
+                if action == "create" and (result.status, result.code) in (
+                    (409, "qr_busy"), (503, "qr_unavailable")
+                ):
+                    self.store.reject_qr_creation(self.order, self.check_context(), attempt.id)
+                    message = ("Hay otro QR pendiente en este puesto. Revisá los pedidos pausados."
+                               if result.code == "qr_busy" else "El cobro con QR no está disponible.")
+                    self.finish_qr(result.detail or message)
+                    return
+                message = str(result)
+                if result.code == "idempotency_conflict":
+                    message = "Los datos del QR no coinciden. Pedí ayuda."
+                self.qr_notice(f"{message} QR pendiente. No vuelvas a cobrar.", manual=True)
+            else:
+                self.context = self.check_context()
+                state = self.store.apply_qr(self.order, self.context, self.pending, result)
+                if state not in QR_PENDING:
+                    message = {"canceled": "QR cancelado.", "expired": "El QR venció.",
+                               "failed": "No se pudo crear el QR."}.get(state)
+                    if state == "failed" and result.get("message"):
+                        message = str(result["message"])[:200]
+                    self.finish_qr(message)
+                    return
+                if state != self.pending.qr_state:
+                    self.reload_qr()
+                message = {
+                    "creating": "Confirmando el QR. No vuelvas a cobrar.",
+                    "waiting": "Pedile al cliente que escanee el QR del mostrador.",
+                    "verifying": "Confirmando el pago. No vuelvas a cobrar.",
+                    "review": "El pago requiere revisión. Pedí ayuda y no vuelvas a cobrar.",
+                }[state]
+                if state == "review" and result.get("reference"):
+                    message += f" Operación {result['reference']}."
+                if state == "review" and result.get("message"):
+                    message += " " + str(result["message"])[:200]
+                if state == "waiting" and action == "cancel":
+                    message = "El QR sigue activo. Esperá la confirmación antes de cobrar de otra forma."
+                self.qr_notice(message, manual=state == "review")
+        except (CartError, sqlite3.Error) as error:
+            self.show_error(error)
+            self.qr_notice("No se pudo confirmar el QR. No vuelvas a cobrar.", manual=True)
+        self.qr.later(self.request_qr)
+
+    def finish_qr(self, message):
+        self.reload_qr()
+        self.after_cancel(self.qr_clock)
+        self.qr_clock = None
+        self.reference.set("")
+        self.error.set("")
+        self.render_payments()
+        if message:
+            self.error.set(message + " Podés reintentar o elegir otro medio.")
+        elif self.confirm_button.instate(["!disabled"]):
+            self.confirm_button.focus_set()
+        if not self.qr_enabled and confirmed_electronic(self.attempts) < self.order.total:
+            self.qr.start(self.arca.client, self.arca.online_session, "status")
 
     def cash_received(self):
         value = self.received.get()
@@ -306,6 +512,9 @@ class CheckoutDialog(CenteredDialog):
         self.register_button.state(["!disabled"] if online and balance > ZERO and self.method.current() >= 0 else ["disabled"])
         for button in (self.credit_button, self.discard_button):
             button.state(["!disabled"] if online else ["disabled"])
+        if self.pending_qr():
+            self.credit_button.state(["!disabled"])
+        self.render_qr_amount()
         self.recheck.state(["disabled"] if self.verifying else ["!disabled"])
         summary = f"Electrónico confirmado {money(credited)}"
         self.credit_identity.set(account_caption(self.account) if self.account else "")
@@ -517,6 +726,14 @@ class CheckoutDialog(CenteredDialog):
             self.reference_entry.focus_set()
 
     def credit(self):
+        if self.pending_qr():
+            try:
+                self.store.save_qr_reference(self.order, self.context, self.pending.id, self.reference.get())
+                self.reload_qr()
+                self.error.set("Número anotado. Esperá la confirmación de ArcaDyS antes de cerrar la venta.")
+            except (CartError, sqlite3.Error) as error:
+                self.show_error(error)
+            return
         self.with_electronic_verification(self.credit_verified)
 
     def credit_verified(self):
@@ -526,7 +743,7 @@ class CheckoutDialog(CenteredDialog):
             self.cash_entry.focus_set()
 
     def discard(self):
-        if self.pending is None or not messagebox.askyesno(
+        if self.pending is None or self.pending_qr() or not messagebox.askyesno(
             "Descartar intento", "¿Verificaste que el pago no se acreditó?", default=messagebox.NO, parent=self,
         ):
             return
@@ -556,3 +773,10 @@ class CheckoutDialog(CenteredDialog):
     def cancel(self, event=None):
         if not self.verifying:
             super().cancel(event)
+
+    def destroy(self):
+        self.qr.stop()
+        if self.qr_clock is not None:
+            self.after_cancel(self.qr_clock)
+            self.qr_clock = None
+        super().destroy()

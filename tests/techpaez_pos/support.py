@@ -100,7 +100,7 @@ result = {{}}
 with SessionLocal() as db:
     register = create_cash_register(db, 'Cajón ficticio MOST-26')
     for name in ('Cristi', 'Kirchner'):
-        station, token, _ = provision_station(db, name=name + ' virtual')
+        station, token, _ = provision_station(db, name=name + 'Virtual')
         assign_station(db, station, register)
         user, password = name.lower() + '-test26', token_urlsafe(20)
         permissions = ['sell', 'open_cash', 'close_cash', 'move_cash', 'read_credit', 'sell_on_account',

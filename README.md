@@ -100,6 +100,10 @@ Con un operador habilitado para vender y un turno abierto en el cajón del puest
 
 Para transferencia, débito, crédito o Mercado Pago, elegí el medio, ingresá el importe y pulsá **Registrar intento**. Comprobá la acreditación en el medio de pago y copiá la referencia completa para confirmarla en el puesto. Podés combinar pagos electrónicos acreditados y efectivo. Si comprobaste que el pago no se acreditó, usá **Descartar intento**. Un intento pendiente se conserva al reabrir Mostral y bloquea el guardado de la venta hasta su resolución. Podés pausar el pedido y volver al cobro en el mismo turno. Mientras el pedido conserve pagos electrónicos, sus renglones y su cancelación quedan protegidos.
 
+Si el puesto tiene QR habilitado, elegí **Mercado Pago**. Para combinarlo con efectivo, cargá primero lo que te entregaron. Dejá el monto del QR en blanco para cobrar lo que falta o escribí un importe menor. Pulsá **Cobrar con QR** y pedile al cliente que escanee el QR del mostrador. Cuando se confirme el pago, revisá el saldo y pulsá **Guardar venta**.
+
+Si el cliente cambia de medio, pulsá **Cancelar QR** y esperá el resultado. El pago puede acreditarse mientras cancelás. Si se corta la conexión o cerrás la ventana, volvé a **Cobrar** en el mismo pedido. Mostral retoma el QR. Si figura en revisión o sin conexión, podés anotar el número de operación para revisarlo. El pedido sigue pendiente hasta que ArcaDyS confirme el resultado. No vuelvas a cobrarlo.
+
 Al cobrar con efectivo o medios electrónicos, **Guardar venta** registra el importe, los renglones, los pagos, el turno y el envío pendiente en `operativa.sqlite3`. El pedido se retira en esa misma transacción y su número se conserva en la venta.
 
 ### Comprar fiado y cobrar deuda

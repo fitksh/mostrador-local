@@ -20,6 +20,9 @@ services:
       INTEGRATIONS_MODE: mock
       ALLOW_LIVE_OPERATIONS: "false"
       DATABASE_URL: postgresql://arca_qa:ficticio-arca26@arca-db:5432/arca_most26
+      MP_QR_ENABLED: "true"
+      MP_QR_POS: CristiVirtual=SIMPOS1,KirchnerVirtual=SIMPOS2
+      MP_QR_MOCK: paid
       MOSTRAL_POS_HOSTS: 127.0.0.1
       MOSTRAL_POS_CLIENT_NETWORKS: 10.231.226.0/24,192.168.65.0/24,127.0.0.0/8
     volumes:
